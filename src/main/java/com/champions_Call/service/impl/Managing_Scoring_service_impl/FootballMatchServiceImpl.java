@@ -28,4 +28,9 @@ public class FootballMatchServiceImpl implements FootballMatchService{
     return footballRepo.saveAll(footballMatch);
   }
 
+  @Override
+  public boolean existsByMatch_Id(Long matchId) {
+      return footballRepo.existsByMatch_Id(matchId);
+  }
+
 }

@@ -28,6 +28,12 @@ public class CricketMatchServiceImpl implements CricketMatchService{
     return cricketMatchRepo.saveAll(cricketMatch);
   }
 
+  @Override 
+  public boolean existsByMatch_Id(Long matchId){
+    return cricketMatchRepo.existsByMatch_Id(matchId);
+  }
+  
+
 
 
 }

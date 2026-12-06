@@ -1,19 +1,30 @@
 
 package com.champions_Call.Controller;
 
+import org.springframework.http.ResponseEntity;
 import org.springframework.messaging.handler.annotation.DestinationVariable;
 import org.springframework.messaging.handler.annotation.MessageExceptionHandler;
 import org.springframework.messaging.handler.annotation.MessageMapping;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.messaging.simp.annotation.SendToUser;
 import org.springframework.stereotype.Controller;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseBody;
 
-import com.champions_Call.Form.Managing_Score.CricketMatchStateDTO;
-import com.champions_Call.Form.Managing_Score.CricketScoringRequest;
+import com.champions_Call.Form.Managing_Score.Cricket.CricketMatchSquadsDTO;
+import com.champions_Call.Form.Managing_Score.Cricket.CricketMatchStateDTO;
+import com.champions_Call.Form.Managing_Score.Cricket.CricketScoringRequest;
+import com.champions_Call.model.Manging_Scoring.Cricket.CricketMatch.TossDecision;
 import com.champions_Call.service.CricketScoringService;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import java.util.Map;
 
 @Controller
 public class CricketWebSocketController {
@@ -65,4 +76,69 @@ public class CricketWebSocketController {
     public String handleError(Exception ex) {
         return ex.getMessage();
     }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, String>> handleBadState(IllegalArgumentException ex) {
+        String message = ex.getMessage() == null ? "Invalid request" : ex.getMessage();
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", message));
+    }
+
+    // Saves toss details for a cricket match.
+    @PostMapping("/api/scorer/match/{matchId}/toss")
+    @ResponseBody
+    public ResponseEntity<Map<String, String>> saveToss(
+            @PathVariable Long matchId,
+            @RequestBody Map<String, String> request) {
+
+        System.out.println("The toss winner is : "+matchId);
+
+        Long tossWinnerTeamId =
+                Long.valueOf(request.get("tossWinnerTeamId"));
+
+        TossDecision decision =
+                TossDecision.valueOf(request.get("tossDecision").toUpperCase());
+
+        cricketScoringService.saveToss(
+                matchId,
+                tossWinnerTeamId,
+                decision
+        );
+
+        return ResponseEntity.ok(
+                Map.of("message", "Toss saved successfully")
+        );
+    }
+
+    // Fetch real squads of both teams for a cricket match.
+    @GetMapping("/api/public/matches/{matchId}/cricket/squads")
+    @ResponseBody
+    public ResponseEntity<CricketMatchSquadsDTO> getMatchSquads(
+            @PathVariable Long matchId) {
+
+        CricketMatchSquadsDTO squads =
+                cricketScoringService.getMatchSquads(matchId);
+
+        return ResponseEntity.ok(squads);
+    }
+
+
+    @PostMapping("/api/scorer/match/{matchId}/start")
+    @ResponseBody
+    public ResponseEntity<CricketMatchStateDTO> startMatch(
+            @PathVariable Long matchId,
+            @RequestBody Map<String, Long> request) {
+
+        CricketMatchStateDTO state =
+                cricketScoringService.startMatch(
+                        matchId,
+                        request.get("strikerId"),
+                        request.get("nonStrikerId"),
+                        request.get("bowlerId")
+                );
+
+        return ResponseEntity.ok(state);
+    }
+
+
+
 }

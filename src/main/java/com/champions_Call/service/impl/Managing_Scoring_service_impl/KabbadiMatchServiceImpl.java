@@ -29,4 +29,9 @@ public class KabbadiMatchServiceImpl implements KabbadiMatchService{
      return kabbadiRepository.saveAll(kabbadiMatch);
   }
 
+  @Override
+  public boolean existsByMatch_Id(Long matchId) {
+      return kabbadiRepository.existsByMatch_Id(matchId);
+  }
+
 }

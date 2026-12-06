@@ -8,4 +8,5 @@ import com.champions_Call.model.Manging_Scoring.Kabbadi.KabbadiMatch;
 @Repository 
 public interface KabbadiRepository extends JpaRepository<KabbadiMatch,Long>{
 
+  boolean existsByMatch_Id(Long matchId);
 }

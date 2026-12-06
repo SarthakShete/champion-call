@@ -2819,3 +2819,91 @@ div.cc-fb-clock {
   font-weight: 500;
   color: #9ca3af;
 }
+/* ===== TOSS ===== */
+
+/* Header TOSS button (matches SQUADS) */
+[data-toss-open] {
+  box-sizing: border-box;
+  height: 44px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 18px;
+  line-height: 1;
+  background: rgba(255, 106, 19, 0.06);
+  border: 1px solid #ff6a13;
+  border-radius: 12px;
+  color: #ff6a13;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+[data-toss-open]:hover {
+  background: rgba(255, 106, 19, 0.16);
+}
+[data-toss-open]:active {
+  transform: scale(0.97);
+}
+
+/* Popup section labels */
+.cc-modal .cc-picker-meta {
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: #9a9aa5;
+}
+
+/* Popup choice buttons (team + decision) */
+.cc-modal [data-toss-team],
+.cc-modal [data-toss-dec] {
+  min-height: 44px;
+  padding: 10px 18px;
+  background: #15151b;
+  border: 1px solid #2a2a33;
+  border-radius: 12px;
+  color: #f2f2f5;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s, transform 0.1s;
+}
+.cc-modal [data-toss-team]:hover,
+.cc-modal [data-toss-dec]:hover {
+  border-color: #ff6a13;
+  color: #ff6a13;
+}
+.cc-modal [data-toss-team]:active,
+.cc-modal [data-toss-dec]:active {
+  transform: scale(0.97);
+}
+
+/* Selected state (JS also sets orange inline) */
+.cc-modal .cc-pick-sel,
+.cc-modal .cc-pick-sel:hover {
+  background: #ff6a13;
+  border-color: #ff6a13;
+  color: #111;
+}
+
+/* Error text */
+.cc-modal .cc-picker-err {
+  margin: 4px 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #ef4444;
+}
+
+/* Save toss: make it the primary action */
+#ccTossSave {
+  background: #ff6a13;
+  border-color: #ff6a13;
+  color: #111;
+}
+#ccTossSave:hover {
+  filter: brightness(1.08);
+}

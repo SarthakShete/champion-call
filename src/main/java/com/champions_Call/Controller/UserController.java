@@ -61,7 +61,33 @@ public class UserController {
             }
         }
 
+        // NEW: decide the role flags from the Spring Security authorities OR the DB user,
+        // so the navbar and the hero buttons can never disagree (e.g. after Google login)
+        boolean isOrganizer = false;
+        boolean isPlayer = false;
+
+        if (isLoggedIn) {
+            isOrganizer = authentication.getAuthorities().stream()
+                    .anyMatch(a -> a.getAuthority().equals("ROLE_ORGANIZER")
+                                || a.getAuthority().equals("ORGANIZER"));
+            isPlayer = authentication.getAuthorities().stream()
+                    .anyMatch(a -> a.getAuthority().equals("ROLE_PLAYER")
+                                || a.getAuthority().equals("PLAYER"));
+
+            // Fallback to the role stored in the DB user
+            if (currentUser != null && !isOrganizer && !isPlayer) {
+                String role = String.valueOf(currentUser.getRole()).toUpperCase(); // adjust getRole() to your real field name
+                isOrganizer = role.contains("ORGANIZER");
+                isPlayer = role.contains("PLAYER");
+            }
+        }
+
         model.addAttribute("currentUser", currentUser);
+
+        // NEW: flags used by home.html
+        model.addAttribute("isLoggedIn", isLoggedIn);
+        model.addAttribute("isOrganizer", isOrganizer);
+        model.addAttribute("isPlayer", isPlayer);
 
         return "home";
     }

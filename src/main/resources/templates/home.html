@@ -106,8 +106,9 @@
         <div class="hero-actions">
           <!-- You only use isAnonymous() when you want to show something to the general public.
           so we wanna show a Explore Tournament button for not logged in user (new User) or player that's we used or for checking... -->
+          <!-- 1. Explore button -->
           <a
-            sec:authorize="isAnonymous() or hasAnyAuthority('PLAYER', 'ROLE_PLAYER')"
+            th:if="${!isLoggedIn or isPlayer}"
             class="btn-explore"
             th:href="@{/api/organizer/tournament/list}"
           >
@@ -115,7 +116,7 @@
             Explore tournaments
           </a>
 
-          <div class="hero-role-cards" sec:authorize="isAnonymous()">
+          <div class="hero-role-cards" th:if="${!isLoggedIn}">
             <div class="hero-role-card">
               <div class="role-icon-box">
                 <i class="fa-solid fa-user-plus"></i>
@@ -145,10 +146,7 @@
             </div>
           </div>
 
-          <div
-            class="hero-role-cards single"
-            sec:authorize="hasAnyAuthority('ORGANIZER', 'ROLE_ORGANIZER')"
-          >
+          <div class="hero-role-cards single" th:if="${isOrganizer}">
             <a th:href="@{/api/organizer/dashboard}" class="btn-dashboard-main">
               <i class="fa-solid fa-gauge"></i>
               My Dashboard

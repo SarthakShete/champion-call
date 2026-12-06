@@ -6,6 +6,7 @@ import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import com.champions_Call.model.Manging_Scoring.Cricket.CricketInnings;
+import com.champions_Call.model.Manging_Scoring.Cricket.CricketMatch;
 
 public interface CricketInningsRepository extends JpaRepository<CricketInnings,Long>{
 
@@ -15,5 +16,7 @@ public interface CricketInningsRepository extends JpaRepository<CricketInnings,L
     Optional<CricketInnings> findByCricketMatch_IdAndInningsNumber(Long cricketMatchId, int inningsNumber);
 
     List<CricketInnings> findByCricketMatch_IdOrderByInningsNumberAsc(Long cricketMatchId);
+
+   
 
 }

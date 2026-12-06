@@ -53,6 +53,10 @@ public class Tournament {
     private LocalDate registrationDeadline;
     private String playerCategory;
 
+    private Integer oversPerInnings;
+
+
+
 
     private Double totalRevenue;
 
@@ -172,6 +176,13 @@ public class Tournament {
         this.setupStatus = setupStatus;
     }
 
+    public Integer getOversPerInnings() {
+        return oversPerInnings;
+    }
+
+    public void setOversPerInnings(Integer oversPerInnings) {
+        this.oversPerInnings = oversPerInnings;
+    }
     
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }

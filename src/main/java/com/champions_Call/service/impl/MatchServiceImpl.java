@@ -37,19 +37,13 @@ public class MatchServiceImpl implements MatchService{
 
   public List<Match> saveAll(List<Match> matches){
 
-    // Step 1: Save common Match records first
-    List<Match> savedMatches =  matchRepository.saveAll(matches);
+    // Step 1: Validate sports before saving
+    for (Match match : matches) {
 
-    // Step 2: Prepare sport-specific records
-    List<CricketMatch> cricketMatches = new ArrayList<>();
-    List<FootballMatch> footballMatches = new ArrayList<>();
-    List<KabbadiMatch> kabaddiMatches = new ArrayList<>();
-
-    for (Match match : savedMatches) {
-
-        // BYE entries are not actual playable matches
-        if (match.getTeamA() == null || match.getTeamB() == null) {
-            continue;
+        if (match.getTournament() == null) {
+            throw new IllegalArgumentException(
+                "Tournament is not associated with the match."
+            );
         }
 
         String sport = match.getTournament().getSport();
@@ -60,48 +54,83 @@ public class MatchServiceImpl implements MatchService{
             );
         }
 
-        // Cricket
-        if ("cricket".equalsIgnoreCase(sport.trim())) {
+        sport = sport.trim();
 
-            CricketMatch cricketMatch = new CricketMatch();
-            cricketMatch.setMatch(match);
+        if (!sport.equalsIgnoreCase("cricket")
+                && !sport.equalsIgnoreCase("football")
+                && !sport.equalsIgnoreCase("kabaddi")) {
 
-            cricketMatches.add(cricketMatch);
-        }
-
-        // Football
-        else if ("football".equalsIgnoreCase(sport.trim())) {
-
-            FootballMatch footballMatch = new FootballMatch();
-            footballMatch.setMatch(match);
-
-            footballMatches.add(footballMatch);
-        }
-
-        // Kabaddi
-        else if ("kabaddi".equalsIgnoreCase(sport.trim())) {
-
-            KabbadiMatch kabaddiMatch = new KabbadiMatch();
-            kabaddiMatch.setMatch(match);
-
-            kabaddiMatches.add(kabaddiMatch);
-        }
-
-        else {
             throw new IllegalArgumentException(
                 "Unsupported sport: " + sport
             );
         }
     }
 
-    // Step 3: Save sport-specific records
-    cricketMatchService.saveAll(cricketMatches);
-    footballMatchService.saveAll(footballMatches);
-    kabbadiMatchService.saveAll(kabaddiMatches);
 
-    return savedMatches;
+    // Step 1: Save common Match records first
+    List<Match> savedMatches =  matchRepository.saveAll(matches);
 
-  }
+    // Step 2: Prepare sport-specific records
+    List<CricketMatch> cricketMatches = new ArrayList<>();
+    List<FootballMatch> footballMatches = new ArrayList<>();
+    List<KabbadiMatch> kabaddiMatches = new ArrayList<>();
+
+    
+    for (Match match : savedMatches) {
+
+        // Skip BYE entries
+        if (match.getTeamA() == null || match.getTeamB() == null) {
+            continue;
+        }
+
+        String sport = match.getTournament().getSport().trim();
+
+        // Cricket
+        if ("cricket".equalsIgnoreCase(sport)) {
+
+            if (!cricketMatchService.existsByMatch_Id(match.getId())) {
+
+                CricketMatch cricketMatch = new CricketMatch();
+                cricketMatch.setMatch(match);
+
+                cricketMatches.add(cricketMatch);
+            }
+        }
+
+        // Football
+        else if ("football".equalsIgnoreCase(sport)) {
+
+            if (!footballMatchService.existsByMatch_Id(match.getId())) {
+
+                FootballMatch footballMatch = new FootballMatch();
+                footballMatch.setMatch(match);
+
+                footballMatches.add(footballMatch);
+            }
+        }
+
+        // Kabaddi
+        else if ("kabaddi".equalsIgnoreCase(sport)) {
+
+            if (!kabbadiMatchService.existsByMatch_Id(match.getId())) {
+
+                KabbadiMatch kabaddiMatch = new KabbadiMatch();
+                kabaddiMatch.setMatch(match);
+
+                kabaddiMatches.add(kabaddiMatch);
+            }
+        }
+    }
+
+
+        // Step 3: Save sport-specific records
+        cricketMatchService.saveAll(cricketMatches);
+        footballMatchService.saveAll(footballMatches);
+        kabbadiMatchService.saveAll(kabaddiMatches);
+
+        return savedMatches;
+
+    }
 
   @Override
   public Match save(Match match) {

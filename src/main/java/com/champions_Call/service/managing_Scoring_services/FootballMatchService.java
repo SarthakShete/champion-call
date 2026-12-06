@@ -10,4 +10,6 @@ public interface FootballMatchService {
   FootballMatch save(FootballMatch FootballMatch);
   List<FootballMatch> saveAll(List<FootballMatch> FootballMatch);
 
+  boolean existsByMatch_Id(Long matchId);
+
 }

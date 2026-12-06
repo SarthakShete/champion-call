@@ -1,4 +1,4 @@
-package com.champions_Call.Form.Managing_Score;
+package com.champions_Call.Form.Managing_Score.Cricket;
 
 import java.util.List;
 
@@ -10,6 +10,13 @@ public record CricketMatchStateDTO(
         String matchStatus,
         String battingTeam,
         String bowlingTeam,
+
+        Long teamAId,
+        Long teamBId,
+
+        // Toss information
+        Long tossWinnerTeamId,
+        String tossDecision,    
 
         // Innings score
         int totalRuns,

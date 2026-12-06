@@ -2,6 +2,7 @@ package com.champions_Call.Configuration;
 
 import java.io.IOException;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.UUID;
 
 
@@ -9,12 +10,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
 import org.springframework.security.oauth2.core.user.DefaultOAuth2User;
 import org.springframework.security.web.DefaultRedirectStrategy;
 import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
 import org.springframework.security.web.authentication.rememberme.PersistentRememberMeToken;
 import org.springframework.security.web.authentication.rememberme.PersistentTokenRepository;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.stereotype.Component;
 import org.springframework.context.annotation.Lazy;
 import com.champions_Call.Helper.AppConstants;
@@ -26,6 +30,14 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+
+import java.util.HashSet;
+import java.util.Set;
+
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 
 @Component
 public class oauthAuthenticationSuccessHandler implements AuthenticationSuccessHandler{
@@ -155,6 +167,23 @@ public class oauthAuthenticationSuccessHandler implements AuthenticationSuccessH
       User sessionUser = (userdb != null) ? userdb : user;
       req.getSession().setAttribute("loggedInUser", sessionUser);
 
+      // NEW: give Spring Security the DB roles (ROLE_ORGANIZER / ROLE_PLAYER),
+        // otherwise a Google login only has OAUTH2_USER / SCOPE_* authorities
+        Set<GrantedAuthority> mergedAuthorities = new HashSet<>(oauthUser.getAuthorities());
+        mergedAuthorities.addAll(sessionUser.getAuthorities());
+
+        DefaultOAuth2User updatedPrincipal =
+                new DefaultOAuth2User(mergedAuthorities, oauthUser.getAttributes(), "sub");
+
+        OAuth2AuthenticationToken updatedAuth = new OAuth2AuthenticationToken(
+                updatedPrincipal, mergedAuthorities, authorizedClientRegistrationId);
+
+        SecurityContext context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(updatedAuth);
+        SecurityContextHolder.setContext(context);
+
+        // Spring already saved the old login before calling this handler, so save the new one
+        new HttpSessionSecurityContextRepository().saveContext(context, req, res);
     //   MANUALLY GENERATING REMEMBER-ME ENTRIES FOR THE DATABASE
     // MANUALLY GENERATING REMEMBER-ME ENTRIES FOR THE DATABASE
         try {

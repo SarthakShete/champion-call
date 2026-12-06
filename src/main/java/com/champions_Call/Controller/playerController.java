@@ -98,6 +98,10 @@ public class playerController{
         // get the Current LoggedIn user
 
         User user = securityUtils.getLoggedInUser();
+        if (user == null) {
+    return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+            .body(Map.of("success", false, "message", "Please log in again."));
+}
 
         PlayerProfile playerProfile = playerService.getPlayerProfileByUser(user)
                                     .orElse(new PlayerProfile());

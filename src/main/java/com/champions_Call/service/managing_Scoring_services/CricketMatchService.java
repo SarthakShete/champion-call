@@ -9,4 +9,6 @@ public interface CricketMatchService {
   CricketMatch save(CricketMatch cricketMatch);
 
   List<CricketMatch> saveAll(List<CricketMatch> cricketMatches);
+
+  boolean existsByMatch_Id(Long matchId);
 }

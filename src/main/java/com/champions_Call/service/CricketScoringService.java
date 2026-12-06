@@ -1,7 +1,11 @@
 package com.champions_Call.service;
 
-import com.champions_Call.Form.Managing_Score.CricketMatchStateDTO;
-import com.champions_Call.Form.Managing_Score.CricketScoringRequest;
+import com.champions_Call.Form.Managing_Score.Cricket.CricketMatchSquadsDTO;
+import com.champions_Call.Form.Managing_Score.Cricket.CricketMatchStateDTO;
+import com.champions_Call.Form.Managing_Score.Cricket.CricketScoringRequest;
+import com.champions_Call.Form.Managing_Score.Cricket.TossRequest;
+import com.champions_Call.model.Manging_Scoring.Cricket.CricketMatch.TossDecision;
+
 
 public interface CricketScoringService {
 
@@ -11,5 +15,14 @@ public interface CricketScoringService {
 
     CricketMatchStateDTO getMatchState(Long matchId);
     
+
+    // Saves toss details and initializes the first innings.
+    CricketMatchStateDTO initializeFirstInnings(TossRequest request);
+
+    void saveToss(Long matchId, Long tossWinnerTeamId,TossDecision decision);
+
+    CricketMatchSquadsDTO getMatchSquads(Long matchId);
+
+    public CricketMatchStateDTO startMatch(Long matchId,Long strikerId,Long nonStrikerId, Long bowlerId);
   
 }

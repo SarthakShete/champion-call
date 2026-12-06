@@ -10,4 +10,6 @@ public interface KabbadiMatchService {
 
   List<KabbadiMatch> saveAll(List<KabbadiMatch> kabbadiMatch);
 
+  boolean existsByMatch_Id(Long matchId);
+
 }
