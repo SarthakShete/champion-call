@@ -7,7 +7,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.champions_Call.model.Manging_Scoring.Cricket.CricketMatch;
-import com.champions_Call.repository.Managing_Scoring.CricketMatchRepository;
+import com.champions_Call.repository.Managing_Scoring.Manging_Score_Cricket.CricketMatchRepository;
 import com.champions_Call.service.managing_Scoring_services.CricketMatchService;
 
 @Service 

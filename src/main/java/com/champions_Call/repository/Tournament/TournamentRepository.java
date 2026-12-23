@@ -1,4 +1,4 @@
-package com.champions_Call.repository;
+package com.champions_Call.repository.Tournament;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;

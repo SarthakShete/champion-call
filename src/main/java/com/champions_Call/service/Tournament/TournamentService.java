@@ -1,4 +1,4 @@
-package com.champions_Call.service;
+package com.champions_Call.service.Tournament;
 
 
 import java.util.List;

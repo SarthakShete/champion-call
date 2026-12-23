@@ -1,6 +1,7 @@
 package com.champions_Call.service.impl;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 
@@ -20,13 +21,15 @@ import com.champions_Call.model.Manging_Scoring.Cricket.CricketPlayerStats;
 import com.champions_Call.model.Manging_Scoring.Cricket.CricketMatch.TossDecision;
 import com.champions_Call.model.Team.TeamRegistration;
 import com.champions_Call.model.Team.TeamRoster;
+import com.champions_Call.model.Tournament.CricketTournamentRules;
 import com.champions_Call.model.match.Match;
 import com.champions_Call.model.player.PlayerProfile;
-import com.champions_Call.repository.Manging_Score_Cricket.CricketBallEventRepository;
-import com.champions_Call.repository.Manging_Score_Cricket.CricketInningsRepository;
 import com.champions_Call.repository.TeamRosterRepository;
-import com.champions_Call.repository.Managing_Scoring.CricketMatchRepository;
-import com.champions_Call.repository.Manging_Score_Cricket.CricketPlayerStatsRepository;
+import com.champions_Call.repository.Managing_Scoring.Manging_Score_Cricket.CricketBallEventRepository;
+import com.champions_Call.repository.Managing_Scoring.Manging_Score_Cricket.CricketInningsRepository;
+import com.champions_Call.repository.Managing_Scoring.Manging_Score_Cricket.CricketMatchRepository;
+import com.champions_Call.repository.Managing_Scoring.Manging_Score_Cricket.CricketPlayerStatsRepository;
+import com.champions_Call.repository.Tournament.CricketTournamentRulesRepository;
 import com.champions_Call.service.CricketScoringService;
 import com.champions_Call.service.MatchService;
 import com.champions_Call.service.TeamRosterService;
@@ -40,6 +43,7 @@ public class CricketScoringServiceImpl implements CricketScoringService {
     private final CricketPlayerStatsRepository cricketPlayerStatsRepository;
     private final CricketBallEventRepository cricketBallEventRepository;
     private final TeamRosterService teamRosterService;
+    private final CricketTournamentRulesRepository rulesRepository;
 
     public CricketScoringServiceImpl(
             CricketMatchRepository cricketMatchRepository,
@@ -47,7 +51,8 @@ public class CricketScoringServiceImpl implements CricketScoringService {
             CricketPlayerStatsRepository cricketPlayerStatsRepository,
             CricketBallEventRepository cricketBallEventRepository,
             MatchService matchService,
-            TeamRosterService teamRosterService) {
+            TeamRosterService teamRosterService,
+            CricketTournamentRulesRepository rulesRepository) {
 
         this.cricketMatchRepository = cricketMatchRepository;
         this.cricketInningsRepository = cricketInningsRepository;
@@ -55,6 +60,7 @@ public class CricketScoringServiceImpl implements CricketScoringService {
         this.cricketBallEventRepository = cricketBallEventRepository;
         this.matchService = matchService;
         this.teamRosterService = teamRosterService;
+        this.rulesRepository = rulesRepository;
     }
 
     // ---------------------------------------------------------
@@ -68,6 +74,71 @@ public class CricketScoringServiceImpl implements CricketScoringService {
         validateScoringRequest(request);
 
         Match match = matchService.getById(request.matchId());
+        if (match == null) {
+            throw new IllegalArgumentException("Match not found");
+        }
+
+        boolean undo = request.actionType() == CricketScoringRequest.ActionType.UNDO;
+
+        if (match.getStatus() != MatchStatus.LIVE
+                && !(undo && match.getStatus() == MatchStatus.COMPLETED)) {
+            throw new IllegalStateException("Scoring is allowed only for live matches");
+        }
+
+        CricketMatch cricketMatch = getCricketMatch(request.matchId());
+        CricketInnings innings = getCurrentInnings(cricketMatch);
+
+        // Undo pressed before any 2nd innings ball: go back to the 1st innings
+        if (undo && innings.getInningsNumber() == 2 && findLatestEventId(innings) == null) {
+            innings = cricketInningsRepository
+                    .findByCricketMatch_IdAndInningsNumber(cricketMatch.getId(), 1)
+                    .orElseThrow(() -> new IllegalStateException("First innings not found"));
+            cricketMatch.setCurrentInningsNumber(1);
+            cricketMatchRepository.save(cricketMatch);
+        }
+
+        if (innings.getStatus() == CricketInnings.InningsStatus.COMPLETED && !undo) {
+            throw new IllegalStateException("This innings is already completed");
+        }
+
+        switch (request.actionType()) {
+            case BALL -> processBall(innings, request);
+            case SWAP_STRIKE -> swapStrike(innings);
+            case UNDO -> undoLastBall(innings, request);
+            default -> throw new IllegalArgumentException("Unsupported scoring action");
+        }
+
+        cricketInningsRepository.save(innings);
+
+        boolean completed = innings.getStatus() == CricketInnings.InningsStatus.COMPLETED;
+
+        if (completed && innings.getInningsNumber() == 1) {
+            innings = openSecondInnings(cricketMatch, innings);
+            match.setStatus(MatchStatus.LIVE);
+        } else if (completed) {
+            match.setStatus(MatchStatus.COMPLETED);
+            saveFinalScores(match, innings);
+        } else {
+            match.setStatus(MatchStatus.LIVE);
+        }
+
+        return buildMatchState(match, cricketMatch, innings);
+    }
+  
+    @Override
+    @Transactional
+    public CricketMatchStateDTO selectIncomingBatter(
+            Long matchId,
+            Long playerId) {
+
+        // 1. Validate input
+        if (matchId == null || playerId == null) {
+            throw new IllegalArgumentException(
+                    "Match ID and player ID are required");
+        }
+
+        // 2. Fetch match and validate its status
+        Match match = matchService.getById(matchId);
 
         if (match == null) {
             throw new IllegalArgumentException("Match not found");
@@ -75,38 +146,74 @@ public class CricketScoringServiceImpl implements CricketScoringService {
 
         if (match.getStatus() != MatchStatus.LIVE) {
             throw new IllegalStateException(
-                    "Scoring is allowed only for live matches");
+                    "Incoming batter can only be selected during a live match");
         }
 
-        CricketMatch cricketMatch = getCricketMatch(request.matchId());
+        // 3. Fetch cricket match and current innings
+        CricketMatch cricketMatch = getCricketMatch(matchId);
         CricketInnings innings = getCurrentInnings(cricketMatch);
 
+        // 4. Check innings status
         if (innings.getStatus() == CricketInnings.InningsStatus.COMPLETED) {
-            throw new IllegalStateException("This innings is already completed");
+            throw new IllegalStateException(
+                    "This innings is already completed");
         }
 
-        switch (request.actionType()) {
-
-            case BALL:
-                processBall(innings, request);
-                break;
-
-            case SWAP_STRIKE:
-                swapStrike(innings);
-                break;
-
-            case UNDO:
-                undoLastBall(innings, request);
-                break;
-
-            default:
-                throw new IllegalArgumentException("Unsupported scoring action");
+        if (innings.getStatus() == CricketInnings.InningsStatus.NOT_STARTED) {
+            throw new IllegalStateException(
+                    "This innings has not started yet");
         }
 
+        // 5. Check that exactly one batting position is vacant
+        boolean strikerVacant = innings.getStrikerId() == null;
+        boolean nonStrikerVacant = innings.getNonStrikerId() == null;
+
+        if (strikerVacant == nonStrikerVacant) {
+            throw new IllegalStateException(
+                    "There must be exactly one vacant batting position");
+        }
+
+        // 6. Player must belong to the batting team's actual squad
+        PlayerProfile incomingBatter = findPlayerInTeam(
+                innings.getBattingTeam(),
+                playerId);
+
+        if (incomingBatter == null) {
+            throw new IllegalArgumentException(
+                    "Selected player does not belong to the batting team");
+        }
+
+        // 7. Player must not already be dismissed
+        CricketPlayerStats playerStats =
+                getStatsForPlayer(innings, playerId);
+
+        if (playerStats != null && playerStats.isDismissed()) {
+            throw new IllegalArgumentException(
+                    "This player has already been dismissed");
+        }
+
+        // 8. Player must not already be at the crease
+        if (playerId.equals(innings.getStrikerId())
+                || playerId.equals(innings.getNonStrikerId())) {
+
+            throw new IllegalArgumentException(
+                    "This player is already at the crease");
+        }
+
+        // 9. Assign incoming batter to the vacant position
+        if (strikerVacant) {
+            innings.setStrikerId(playerId);
+        } else {
+            innings.setNonStrikerId(playerId);
+        }
+
+        // 10. Save updated innings
         cricketInningsRepository.save(innings);
 
+        // 11. Return updated scoreboard
         return buildMatchState(match, cricketMatch, innings);
     }
+
 
     // ---------------------------------------------------------
     // FETCH MATCH AND INNINGS
@@ -217,6 +324,16 @@ public class CricketScoringServiceImpl implements CricketScoringService {
 
         updateInningsStatus(innings);
 
+        // Check whether a new bowler must be selected.
+        if (legalDelivery
+                && innings.getLegalBalls() > 0
+                && innings.getLegalBalls() % 6 == 0
+                && innings.getStatus() != null
+                && innings.getStatus().name().equals("IN_PROGRESS")) {
+
+            innings.setBowlerSelectionPending(true);
+        }
+
         cricketInningsRepository.save(innings);
     }
 
@@ -244,6 +361,7 @@ public class CricketScoringServiceImpl implements CricketScoringService {
         event.setStrikerId(strikerId);
         event.setNonStrikerId(nonStrikerId);
         event.setBowlerId(bowlerId);
+        event.setFielderId(request.fielderId());
 
         event.setRunsOffBat(request.runsOffBat());
         event.setCompletedRuns(request.completedRuns());
@@ -485,11 +603,25 @@ public class CricketScoringServiceImpl implements CricketScoringService {
         Long dismissedId = request.dismissedBatterId();
         Long newBatterId = request.newBatterId();
 
+        // If the scorer has not selected the incoming batter yet,
+        // leave that batting position empty.
         if (newBatterId == null) {
-            throw new IllegalArgumentException(
-                    "New batter ID is required after a wicket");
+
+            if (dismissedId.equals(innings.getStrikerId())) {
+                innings.setStrikerId(null);
+
+            } else if (dismissedId.equals(innings.getNonStrikerId())) {
+                innings.setNonStrikerId(null);
+
+            } else {
+                throw new IllegalArgumentException(
+                        "Dismissed batter is not currently at the crease");
+            }
+
+            return;
         }
 
+        // Validate the incoming batter.
         findPlayer(innings, newBatterId);
 
         if (dismissedId.equals(innings.getStrikerId())) {
@@ -591,7 +723,8 @@ public class CricketScoringServiceImpl implements CricketScoringService {
                     "Event does not belong to the current innings");
         }
 
-        if (event.isUndone()) {
+        if (event.isUndone()
+            || event.getOverNumber() != innings.getLegalBalls() / 6 + 1) {
             throw new IllegalStateException("This event has already been undone");
         }
 
@@ -615,6 +748,12 @@ public class CricketScoringServiceImpl implements CricketScoringService {
         innings.setStrikerId(event.getStrikerId());
         innings.setNonStrikerId(event.getNonStrikerId());
         innings.setCurrentBowlerId(event.getBowlerId());
+
+        innings.setBowlerSelectionPending(
+                innings.getLegalBalls() > 0
+                && innings.getLegalBalls() % 6 == 0
+                && innings.getStatus() == CricketInnings.InningsStatus.IN_PROGRESS
+        );
 
         event.setUndone(true);
         cricketBallEventRepository.save(event);
@@ -755,17 +894,76 @@ public class CricketScoringServiceImpl implements CricketScoringService {
 
     private void updateInningsStatus(CricketInnings innings) {
 
-        if (innings.getTotalWickets() >= 10
-                || (innings.getTarget() != null
-                    && innings.getTotalRuns() >= innings.getTarget())) {
+        Long tournamentId = innings.getCricketMatch().getMatch().getTournament().getId();
 
-            innings.setStatus(
-                    CricketInnings.InningsStatus.COMPLETED);
+        CricketTournamentRules rules = rulesRepository
+                .findByTournament_Id(tournamentId)
+                .orElseThrow(() -> new IllegalStateException(
+                        "Save the Match Rules before scoring"));
 
-        } else {
-            innings.setStatus(
-                    CricketInnings.InningsStatus.IN_PROGRESS);
-        }
+        boolean oversDone = innings.getLegalBalls() >= rules.getOversPerInnings() * 6;
+        boolean allOut = innings.getTotalWickets() >= rules.getMaxWickets();
+        boolean targetReached = innings.getTarget() != null
+                && innings.getTotalRuns() >= innings.getTarget();
+
+        innings.setStatus(oversDone || allOut || targetReached
+                ? CricketInnings.InningsStatus.COMPLETED
+                : CricketInnings.InningsStatus.IN_PROGRESS);
+    }
+
+    private CricketInnings openSecondInnings(CricketMatch cricketMatch, CricketInnings first) {
+
+        // Reuse the row if it already exists (after an undo)
+        CricketInnings second = cricketInningsRepository
+                .findByCricketMatch_IdAndInningsNumber(cricketMatch.getId(), 2)
+                .orElseGet(CricketInnings::new);
+
+        second.setCricketMatch(cricketMatch);
+        second.setInningsNumber(2);
+        second.setBattingTeam(first.getBowlingTeam());
+        second.setBowlingTeam(first.getBattingTeam());
+        second.setTarget(first.getTotalRuns() + 1);
+
+        second.setTotalRuns(0);
+        second.setTotalWickets(0);
+        second.setLegalBalls(0);
+        second.setTotalExtras(0);
+        second.setWides(0);
+        second.setNoBalls(0);
+        second.setByes(0);
+        second.setLegByes(0);
+        second.setStrikerId(null);
+        second.setNonStrikerId(null);
+        second.setCurrentBowlerId(null);
+        second.setBowlerSelectionPending(false);
+        second.setStatus(CricketInnings.InningsStatus.NOT_STARTED);
+
+        cricketMatch.setCurrentInningsNumber(2);
+        cricketMatchRepository.save(cricketMatch);
+
+        return cricketInningsRepository.save(second);
+    }
+
+    private void saveFinalScores(Match match, CricketInnings second) {
+
+        int secondRuns = second.getTotalRuns();
+        int firstRuns = second.getTarget() - 1;
+        boolean teamABattedSecond =
+                second.getBattingTeam().getId().equals(match.getTeamA().getId());
+
+        match.setTeamAScore(teamABattedSecond ? secondRuns : firstRuns);
+        match.setTeamBScore(teamABattedSecond ? firstRuns : secondRuns);
+    }
+
+    private String findLatestEventId(CricketInnings innings) {
+
+        return cricketBallEventRepository
+                .findByInnings_IdOrderByEventSequenceAsc(innings.getId())
+                .stream()
+                .filter(e -> !e.isUndone())
+                .max(Comparator.comparingLong(CricketBallEvent::getEventSequence))
+                .map(CricketBallEvent::getEventId)
+                .orElse(null);
     }
 
     // ---------------------------------------------------------
@@ -782,12 +980,15 @@ public class CricketScoringServiceImpl implements CricketScoringService {
         Long matchAid = match.getTeamA() != null ? match.getTeamA().getId() : null;
         Long matchBid = match.getTeamB() != null ? match.getTeamB().getId() : null;
 
+        
+
         if (innings == null) {
             String teamAName = match.getTeamA() != null ? match.getTeamA().getTeamName() : "";
             String teamBName = match.getTeamB() != null ? match.getTeamB().getTeamName() : "";
 
             return new CricketMatchStateDTO(
                     match.getId(),
+                    null,
                     match.getStatus().name(),
                     teamAName,          // team A name (real, from the match)
                     teamBName,          // team B name (real, from the match)
@@ -814,12 +1015,30 @@ public class CricketScoringServiceImpl implements CricketScoringService {
                     0,                  // no balls
                     0,                  // byes
                     0,                  // leg byes
-                    cricketMatch.getCurrentInningsNumber()
-            );
+                    cricketMatch.getCurrentInningsNumber(),
+        false,
+        null,  // first innings batting team
+        0,     // first innings runs
+        0,     // first innings wickets
+        0,     // first innings overs
+        0  
+                    );
         }
-        
 
-        
+        String latestEventId = findLatestEventId(innings);
+
+        if (latestEventId == null && innings.getInningsNumber() == 2) {
+            latestEventId = cricketInningsRepository
+                    .findByCricketMatch_IdAndInningsNumber(cricketMatch.getId(), 1)
+                    .map(this::findLatestEventId)
+                    .orElse(null);
+        }
+
+        CricketInnings firstInnings =
+        cricketInningsRepository
+                .findByCricketMatch_IdAndInningsNumber(
+                        cricketMatch.getId(), 1)
+                .orElse(null);
         
         
         CricketPlayerStats strikerStats =
@@ -840,10 +1059,16 @@ public class CricketScoringServiceImpl implements CricketScoringService {
         CricketMatchStateDTO.Bowler bowler =
                 buildBowler(innings, innings.getCurrentBowlerId(), bowlerStats);
 
+        boolean awaitingNextBowler =
+                innings.isBowlerSelectionPending();
+
         List<String> recentBalls = buildRecentBalls(innings);
+
+       
 
         return new CricketMatchStateDTO(
                 match.getId(),
+                latestEventId,
                 match.getStatus().name(),
                 innings.getBattingTeam().getTeamName(),
                 innings.getBowlingTeam().getTeamName(),
@@ -870,7 +1095,14 @@ public class CricketScoringServiceImpl implements CricketScoringService {
                 innings.getNoBalls(),
                 innings.getByes(),
                 innings.getLegByes(),
-                cricketMatch.getCurrentInningsNumber()
+                cricketMatch.getCurrentInningsNumber(),
+awaitingNextBowler,
+firstInnings != null && firstInnings.getBattingTeam() != null
+        ? firstInnings.getBattingTeam().getTeamName() : null,
+firstInnings != null ? firstInnings.getTotalRuns() : 0,
+firstInnings != null ? firstInnings.getTotalWickets() : 0,
+firstInnings != null ? firstInnings.getLegalBalls() / 6 : 0,
+firstInnings != null ? firstInnings.getLegalBalls() % 6 : 0
         );
     }
 
@@ -1081,6 +1313,12 @@ public class CricketScoringServiceImpl implements CricketScoringService {
                     "Select striker, non-striker and bowler before scoring");
         }
 
+        // Prevent scoring until the next bowler is selected.
+        if (innings.isBowlerSelectionPending()) {
+            throw new IllegalStateException(
+                    "Select the next bowler before scoring another delivery");
+        }
+
         if (request.runsOffBat() < 0 || request.extraRuns() < 0
                 || request.completedRuns() < 0) {
 
@@ -1111,11 +1349,6 @@ public class CricketScoringServiceImpl implements CricketScoringService {
 
                 throw new IllegalArgumentException(
                         "Dismissed batter must be one of the current batters");
-            }
-
-            if (request.newBatterId() == null) {
-                throw new IllegalArgumentException(
-                        "New batter ID is required");
             }
         }
     }
@@ -1155,18 +1388,101 @@ public class CricketScoringServiceImpl implements CricketScoringService {
         return buildMatchState(match, cricketMatch, innings);
     }
 
+    // helper method start
+    private void populateSquadStatistics(
+            List<CricketSquadPlayerDTO> squad,
+            CricketInnings innings) {
+
+        Long strikerId = innings.getStrikerId();
+        Long nonStrikerId = innings.getNonStrikerId();
+
+        for (CricketSquadPlayerDTO player : squad) {
+
+            Long playerId = player.getPlayerId();
+
+            // 1. Get player's batting statistics
+            CricketPlayerStats stats =
+                    getStatsForPlayer(innings, playerId);
+
+            if (stats != null) {
+                player.setRuns(stats.getRuns());
+                player.setBallsFaced(stats.getBallsFaced());
+
+                player.setDismissed(stats.isDismissed());
+                player.setDismissalType(stats.getDismissalType());
+            }
+
+            // 2. Check whether the player is currently batting
+            boolean currentlyBatting =
+                    playerId.equals(strikerId)
+                    || playerId.equals(nonStrikerId);
+
+            player.setCurrentlyBatting(currentlyBatting);
+
+            // 3. Find dismissal details if the player is out
+            if (stats != null && stats.isDismissed()) {
+
+                CricketBallEvent dismissalEvent =
+                        findDismissalEvent(innings, playerId);
+
+                if (dismissalEvent != null) {
+
+                    // Get bowler name
+                    if (dismissalEvent.getBowlerId() != null) {
+
+                        PlayerProfile bowler = findPlayer(
+                                innings,
+                                dismissalEvent.getBowlerId());
+
+                        player.setBowlerName(bowler.getFullName());
+                    }
+
+                    // Get fielder name
+                    if (dismissalEvent.getFielderId() != null) {
+
+                        PlayerProfile fielder = findPlayer(
+                                innings,
+                                dismissalEvent.getFielderId());
+
+                        player.setFielderName(fielder.getFullName());
+                    }
+                }
+            }
+        }
+    }
+
+
+    private CricketBallEvent findDismissalEvent(
+            CricketInnings innings,
+            Long dismissedPlayerId) {
+
+        return cricketBallEventRepository
+                .findByInnings_IdOrderByEventSequenceAsc(innings.getId())
+                .stream()
+                .filter(event -> !event.isUndone())
+                .filter(event -> event.isWicket())
+                .filter(event -> dismissedPlayerId.equals(
+                        event.getDismissedBatterId()))
+                .max((event1, event2) ->
+                        Long.compare(
+                                event1.getEventSequence(),
+                                event2.getEventSequence()))
+                .orElse(null);
+    }
+    // Helper method ends..
+
     // get full squad of particular match
 
     public CricketMatchSquadsDTO getMatchSquads(Long matchId){
 
-        // 1. fetch the common match
+        // 1. Fetch the match
         Match match = matchService.getById(matchId);
 
         if (match == null) {
             throw new IllegalArgumentException("Match not found");
         }
 
-        // 2.validate both teams
+        // 2. Validate both teams
         TeamRegistration teamA = match.getTeamA();
         TeamRegistration teamB = match.getTeamB();
 
@@ -1175,22 +1491,35 @@ public class CricketScoringServiceImpl implements CricketScoringService {
                     "Both teams must be assigned to fetch squads");
         }
 
-        // 3. Fetch real players from database
-        List<TeamRoster> teamARoster = 
+        // 3. Fetch both team rosters
+        List<TeamRoster> teamARoster =
                 teamRosterService.getByTeamRegistrationId(teamA.getId());
-        
-        List<TeamRoster> teamBRoster = 
+
+        List<TeamRoster> teamBRoster =
                 teamRosterService.getByTeamRegistrationId(teamB.getId());
 
-        
-        // 4. Convert roster records into player DTOs
+        // 4. Convert rosters into DTOs
         List<CricketSquadPlayerDTO> teamASquad =
                 convertRosterToSquad(teamARoster);
 
         List<CricketSquadPlayerDTO> teamBSquad =
                 convertRosterToSquad(teamBRoster);
 
-        // 5. Prepare final response
+        // 5. Find the current innings, or previous innings if
+        // the match has advanced to the next innings.
+        CricketMatch cricketMatch = getCricketMatch(matchId);
+
+        CricketInnings innings = findCurrentInnings(cricketMatch)
+                .or(() -> findPreviousInnings(cricketMatch))
+                .orElse(null);
+
+        // 6. Populate batting and dismissal information
+        if (innings != null) {
+            populateSquadStatistics(teamASquad, innings);
+            populateSquadStatistics(teamBSquad, innings);
+        }
+
+        // 7. Prepare final response
         CricketMatchSquadsDTO response = new CricketMatchSquadsDTO();
 
         response.setTeamAId(teamA.getId());
@@ -1530,5 +1859,203 @@ public class CricketScoringServiceImpl implements CricketScoringService {
 
         // 15. Return updated match state
         return buildMatchState(match, cricketMatch, innings);
-    }                             
+    }
+
+
+    @Override
+    @Transactional
+    public CricketMatchStateDTO startSecondInnings(
+            Long matchId,
+            Long strikerId,
+            Long nonStrikerId,
+            Long bowlerId) {
+
+        // 1. Validate input
+        if (matchId == null || strikerId == null
+                || nonStrikerId == null || bowlerId == null) {
+
+            throw new IllegalArgumentException(
+                    "Match ID and all three player IDs are required");
+        }
+
+        if (strikerId.equals(nonStrikerId)) {
+            throw new IllegalArgumentException(
+                    "Striker and non-striker must be different");
+        }
+
+        // 2. Fetch Match and CricketMatch
+        Match match = matchService.getById(matchId);
+
+        if (match == null) {
+            throw new IllegalArgumentException("Match not found");
+        }
+
+        CricketMatch cricketMatch = getCricketMatch(matchId);
+
+        // 3. Match must already be LIVE
+        if (match.getStatus() != MatchStatus.LIVE) {
+            throw new IllegalStateException(
+                    "Match must be LIVE to start the second innings");
+        }
+
+        // 4. Verify current innings number
+        if (cricketMatch.getCurrentInningsNumber() != 2) {
+            throw new IllegalStateException(
+                    "Second innings is not ready to start");
+        }
+
+        // 5. Fetch first innings
+        CricketInnings firstInnings =
+                cricketInningsRepository
+                        .findByCricketMatch_IdAndInningsNumber(
+                                cricketMatch.getId(), 1)
+                        .orElseThrow(() ->
+                                new IllegalStateException(
+                                        "First innings not found"));
+
+        if (firstInnings.getStatus()
+                != CricketInnings.InningsStatus.COMPLETED) {
+
+            throw new IllegalStateException(
+                    "First innings is not completed");
+        }
+
+        // 6. Fetch existing second innings
+        CricketInnings secondInnings =
+                cricketInningsRepository
+                        .findByCricketMatch_IdAndInningsNumber(
+                                cricketMatch.getId(), 2)
+                        .orElseThrow(() ->
+                                new IllegalStateException(
+                                        "Second innings not found"));
+
+        // 7. Prevent starting an already-started innings
+        if (secondInnings.getStatus()
+                != CricketInnings.InningsStatus.NOT_STARTED) {
+
+            throw new IllegalStateException(
+                    "Second innings has already started");
+        }
+
+        // 8. Get batting and bowling teams
+        TeamRegistration battingTeam =
+                secondInnings.getBattingTeam();
+
+        TeamRegistration bowlingTeam =
+                secondInnings.getBowlingTeam();
+
+        if (battingTeam == null || bowlingTeam == null) {
+            throw new IllegalStateException(
+                    "Second innings teams are not assigned");
+        }
+
+        // 9. Validate opening striker
+        PlayerProfile striker =
+                findPlayerInTeam(battingTeam, strikerId);
+
+        if (striker == null) {
+            throw new IllegalArgumentException(
+                    "Striker does not belong to batting team");
+        }
+
+        // 10. Validate opening non-striker
+        PlayerProfile nonStriker =
+                findPlayerInTeam(battingTeam, nonStrikerId);
+
+        if (nonStriker == null) {
+            throw new IllegalArgumentException(
+                    "Non-striker does not belong to batting team");
+        }
+
+        // 11. Validate opening bowler
+        PlayerProfile bowler =
+                findPlayerInTeam(bowlingTeam, bowlerId);
+
+        if (bowler == null) {
+            throw new IllegalArgumentException(
+                    "Bowler does not belong to bowling team");
+        }
+
+        // 12. Assign opening players
+        secondInnings.setStrikerId(strikerId);
+        secondInnings.setNonStrikerId(nonStrikerId);
+        secondInnings.setCurrentBowlerId(bowlerId);
+
+        secondInnings.setBowlerSelectionPending(false);
+
+        secondInnings.setStatus(
+                CricketInnings.InningsStatus.IN_PROGRESS);
+
+        // 13. Save existing second innings
+        cricketInningsRepository.save(secondInnings);
+
+        // 14. Return updated match state
+        return buildMatchState(match, cricketMatch, secondInnings);
+    }
+
+    
+    @Override
+    public CricketMatchStateDTO selectNextBowler(Long matchId, Long playerId) {
+
+        // 1. Validate player ID
+        if (playerId == null) {
+            throw new IllegalArgumentException("Bowler ID cannot be null");
+        }
+
+        // 2. Get match and validate its status
+        Match match = matchService.getById(matchId);
+
+        if (match.getStatus() == null ||
+                !"LIVE".equals(match.getStatus().name())) {
+            throw new IllegalArgumentException("Match is not live");
+        }
+
+        // 3. Get cricket match and current innings
+        CricketMatch cricketMatch = getCricketMatch(matchId);
+        CricketInnings innings = getCurrentInnings(cricketMatch);
+
+        // 4. Ensure innings is in progress
+        if (innings.getStatus() == null ||
+                !"IN_PROGRESS".equals(innings.getStatus().name())) {
+            throw new IllegalArgumentException("Innings is not in progress");
+        }
+
+        // 5. Ensure the previous over is completed
+        int legalBalls = innings.getLegalBalls();
+
+        if (legalBalls == 0 || legalBalls % 6 != 0) {
+            throw new IllegalArgumentException(
+                    "The current over is not completed yet"
+            );
+        }
+
+        //check whether a bowler selection is actually pending
+        if (!innings.isBowlerSelectionPending()) {
+            throw new IllegalArgumentException(
+                    "Next bowler selection is not pending"
+            );
+        }
+
+        // 6. Prevent the previous bowler from bowling consecutive overs
+        if (playerId.equals(innings.getCurrentBowlerId())) {
+            throw new IllegalArgumentException(
+                    "The same bowler cannot bowl consecutive overs"
+            );
+        }
+
+        // 7. Verify that the selected player belongs to the bowling team
+        findPlayerInTeam(innings.getBowlingTeam(), playerId);
+
+        // 8. Update the current bowler
+        innings.setCurrentBowlerId(playerId);
+
+        updateInningsStatus(innings);
+        innings.setBowlerSelectionPending(false);
+
+        // 9. Save updated innings
+        cricketInningsRepository.save(innings);
+
+        // 10. Return updated scoreboard
+        return buildMatchState(match, cricketMatch, innings);
+    }
 }

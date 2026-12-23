@@ -15,7 +15,7 @@ import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import com.champions_Call.service.TeamRegistrationService;
-import com.champions_Call.service.TournamentService;
+import com.champions_Call.service.Tournament.TournamentService;
 
 import jakarta.mail.internet.MimeMessage;
 

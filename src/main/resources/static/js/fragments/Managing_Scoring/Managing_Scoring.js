@@ -83,6 +83,11 @@
       },
       target: 137,
       oversLimit: 20,
+      maxWickets: 10,
+      maxOversPerBowler: 4,
+      inningsOver: false,
+      nextTarget: 0,
+      rules: null,
       legalBalls: 105,
       striker: { name: "R. Sharma", runs: 58, balls: 42 },
       nonStriker: { name: "S. Iyer", runs: 24, balls: 18 },
@@ -175,12 +180,20 @@
       },
     };
   }
-  function loadRealSquads() {
+
+  async function loadRealSquads() {
     if (!state.matchId) return Promise.resolve();
 
     return fetch("/api/public/matches/" + state.matchId + "/cricket/squads")
-      .then(function (r) {
+      .then(async function (r) {
         if (!r.ok) {
+          var errorText = await r.text();
+
+          console.error("Squad API failed:", {
+            status: r.status,
+            response: errorText,
+          });
+
           throw new Error("Squad loading failed: " + r.status);
         }
 
@@ -189,24 +202,49 @@
       .then(function (d) {
         var c = state.cricket;
 
-        // Store actual team IDs
         root.dataset.teamAId = String(d.teamAId);
         root.dataset.teamBId = String(d.teamBId);
 
-        // Store actual team names
+        // Actual team names in scoreboard AND squads popup
         c.teamA.name = d.teamAName;
         c.teamB.name = d.teamBName;
 
-        // Convert database players into frontend format
+        c.squads.A.name = d.teamAName;
+        c.squads.B.name = d.teamBName;
+
+        c.squads.A.short = d.teamAName
+          ? d.teamAName.substring(0, 3).toUpperCase()
+          : "A";
+
+        c.squads.B.short = d.teamBName
+          ? d.teamBName.substring(0, 3).toUpperCase()
+          : "B";
+
         function convertPlayers(players) {
           return (players || []).map(function (p) {
             return {
               id: p.playerId,
               name: p.fullName,
-              //role: p.playerRole,
+              role: p.roleInTeam || "",
               roleInTeam: p.roleInTeam,
               jerseyNumber: p.jerseyNumber,
               profileImage: p.profileImage,
+
+              // Restore actual player status from backend
+              status: p.dismissed ? "out" : p.currentlyBatting ? "bat" : "yet",
+
+              runs: p.runs != null ? p.runs : 0,
+              balls: p.ballsFaced != null ? p.ballsFaced : 0,
+
+              how: p.dismissed
+                ? p.dismissalType === "CAUGHT"
+                  ? "Caught by " +
+                    (p.fielderName || "Unknown fielder") +
+                    (p.bowlerName ? ", bowled by " + p.bowlerName : "")
+                  : p.dismissalType
+                : p.currentlyBatting
+                ? "NOT OUT"
+                : "",
             };
           });
         }
@@ -214,14 +252,64 @@
         c.squads.A.players = convertPlayers(d.teamASquad);
         c.squads.B.players = convertPlayers(d.teamBSquad);
 
-        console.log("Real Team A Squad:", c.squads.A.players);
-        console.log("Real Team B Squad:", c.squads.B.players);
+        // Identify the batting team from actual batter IDs
+        var strikerId = c.striker && c.striker.id;
+        var nonStrikerId = c.nonStriker && c.nonStriker.id;
+
+        function findTeamForPlayer(playerId) {
+          if (playerId == null) return null;
+
+          if (
+            c.squads.A.players.some(function (p) {
+              return String(p.id) === String(playerId);
+            })
+          )
+            return "A";
+
+          if (
+            c.squads.B.players.some(function (p) {
+              return String(p.id) === String(playerId);
+            })
+          )
+            return "B";
+
+          return null;
+        }
+
+        c.battingTeamKey =
+          findTeamForPlayer(strikerId) ||
+          findTeamForPlayer(nonStrikerId) ||
+          c.battingTeamKey;
+
+        // Mark the actual batters at the crease
+        [c.striker, c.nonStriker].forEach(function (b) {
+          if (!b || b.id == null) return;
+
+          var teamKey = findTeamForPlayer(b.id);
+          if (!teamKey) return;
+
+          var player = c.squads[teamKey].players.find(function (p) {
+            return String(p.id) === String(b.id);
+          });
+
+          if (player && player.status !== "out") {
+            player.status = "bat";
+            player.runs = b.runs || 0;
+            player.balls = b.balls || 0;
+            player.how = "NOT OUT";
+          }
+        });
+
+        console.log("Actual batting team:", c.battingTeamKey);
+        console.log("Actual Team A:", c.squads.A);
+        console.log("Actual Team B:", c.squads.B);
       })
       .catch(function (e) {
         console.error("Could not load real squads:", e);
         throw e;
       });
   }
+
   function kbTeam(name, short, color, rows) {
     return {
       name: name,
@@ -349,6 +437,73 @@
     };
   }
 
+  /* ---------------- MATCH RULES (saved by the Match Rules tab) ---------------- */
+  function applyCricketRules(c, r) {
+    if (!r) return;
+    if (Number(r.overs) > 0) c.oversLimit = Number(r.overs);
+    if (Number(r.maxWickets) > 0) c.maxWickets = Number(r.maxWickets);
+    else if (Number(r.players) > 1) c.maxWickets = Number(r.players) - 1;
+    if (Number(r.maxOversPerBowler) > 0)
+      c.maxOversPerBowler = Number(r.maxOversPerBowler);
+    c.rules = r;
+  }
+
+  function loadMatchRules(d) {
+    var c = state.cricket;
+
+    // 1) the match state from the server already carries the rules
+    if (d && d.rules) {
+      try {
+        applyCricketRules(
+          c,
+          typeof d.rules === "string" ? JSON.parse(d.rules) : d.rules
+        );
+      } catch (e) {
+        console.warn("Bad rules JSON", e);
+      }
+      return Promise.resolve();
+    }
+
+    // 3) fallback: rules saved in this browser by the Match Rules tab
+    function fromLocal() {
+      try {
+        var tidEl = document.getElementById("tournamentId");
+        var rootEl = document.getElementById("scorekeeperRoot");
+        var tid =
+          (tidEl && tidEl.value) ||
+          (rootEl && rootEl.getAttribute("data-tournament-id")) ||
+          "";
+        if (!tid) return;
+        var raw = localStorage.getItem("cc_match_rules_" + tid);
+        var saved = raw ? JSON.parse(raw) : null;
+        if (saved && saved.sport === "cricket" && saved.rules)
+          applyCricketRules(c, saved.rules);
+      } catch (e) {
+        /* ignore */
+      }
+    }
+
+    if (!state.matchId) {
+      fromLocal();
+      return Promise.resolve();
+    }
+
+    // 2) ask the server for the match rules
+    return fetch("/api/public/matches/" + state.matchId + "/rules")
+      .then(function (r) {
+        if (!r.ok) throw new Error("no rules endpoint");
+        return r.json();
+      })
+      .then(function (data) {
+        var rules = data.rules || data;
+        applyCricketRules(
+          c,
+          typeof rules === "string" ? JSON.parse(rules) : rules
+        );
+      })
+      .catch(fromLocal);
+  }
+
   function loadRealMatch() {
     if (!state.matchId) return Promise.resolve();
 
@@ -401,57 +556,55 @@
         c.previousOvers = [];
         c.currentOverBalls = [];
 
-        // Reset toss before restoring it
+        // Reset toss
         state.toss[state.sport] = null;
 
         // Reset match started state
         state.started = false;
 
-        // Load actual innings score
-        c.teamA.score = d.totalRuns != null ? d.totalRuns : 0;
-        c.teamA.wickets = d.wickets != null ? d.wickets : 0;
-
-        c.legalBalls = (d.overs || 0) * 6 + (d.balls || 0);
-
-        c.teamA.overs = (d.overs || 0) + "." + (d.balls || 0);
-
         c.target = d.target || 0;
         c.innings = d.inningsNumber || 1;
+
+        c.latestEventId = d.latestEventId || null;
+        state.status = d.matchStatus === "COMPLETED" ? "completed" : "live";
 
         // Load actual striker
         if (d.currentStriker) {
           c.striker = {
+            id: d.currentStriker.playerId,
             name: d.currentStriker.playerName,
-            runs: d.currentStriker.runs,
-            balls: d.currentStriker.ballsFaced,
+            runs: d.currentStriker.runs || 0,
+            balls: d.currentStriker.ballsFaced || 0,
           };
+        } else {
+          c.striker = null;
         }
 
         // Load actual non-striker
         if (d.currentNonStriker) {
           c.nonStriker = {
+            id: d.currentNonStriker.playerId,
             name: d.currentNonStriker.playerName,
-            runs: d.currentNonStriker.runs,
-            balls: d.currentNonStriker.ballsFaced,
+            runs: d.currentNonStriker.runs || 0,
+            balls: d.currentNonStriker.ballsFaced || 0,
           };
+        } else {
+          c.nonStriker = null;
         }
 
         // Load actual bowler
         if (d.currentBowler) {
           c.bowler = {
+            id: d.currentBowler.playerId,
             name: d.currentBowler.playerName,
-            balls: d.currentBowler.overs * 6 + d.currentBowler.balls,
-            runs: d.currentBowler.runsConceded,
-            wickets: d.currentBowler.wickets,
+            balls:
+              (d.currentBowler.overs || 0) * 6 + (d.currentBowler.balls || 0),
+            runs: d.currentBowler.runsConceded || 0,
+            wickets: d.currentBowler.wickets || 0,
           };
+        } else {
+          c.bowler = null;
         }
-
-        // Update started state
-        state.started = !!(
-          d.currentStriker &&
-          d.currentNonStriker &&
-          d.currentBowler
-        );
 
         // Load actual extras
         c.extras = {
@@ -471,48 +624,146 @@
 
         console.log("Real cricket scoreboard loaded:", d);
 
-        // IMPORTANT: Load real squads FIRST
-        // This updates teamA.name and teamB.name from database
-        return loadRealSquads().then(function () {
-          // Restore saved toss AFTER actual team names are loaded
-          state.toss[state.sport] = null;
+        // Load match rules first, then actual squads
+        return loadMatchRules(d)
+          .then(loadRealSquads)
+          .then(function () {
+            // Restore saved toss AFTER actual team names are loaded
+            state.toss[state.sport] = null;
 
-          if (d.tossWinnerTeamId != null && d.tossDecision) {
-            var winner = null;
+            if (d.tossWinnerTeamId != null && d.tossDecision) {
+              var winner = null;
 
-            if (String(d.tossWinnerTeamId) === String(d.teamAId)) {
-              winner = "A";
-            } else if (String(d.tossWinnerTeamId) === String(d.teamBId)) {
-              winner = "B";
+              if (String(d.tossWinnerTeamId) === String(d.teamAId)) {
+                winner = "A";
+              } else if (String(d.tossWinnerTeamId) === String(d.teamBId)) {
+                winner = "B";
+              }
+
+              if (winner) {
+                var teams = tossTeams(state.sport);
+                var options = tossOptions(state.sport);
+
+                var selectedOption = options.find(function (o) {
+                  return o.value === d.tossDecision;
+                });
+
+                state.toss[state.sport] = {
+                  winner: winner,
+                  tossWinnerTeamId: d.tossWinnerTeamId,
+                  tossDecision: d.tossDecision,
+                  text:
+                    teams[winner].name +
+                    " won the toss and chose: " +
+                    (selectedOption ? selectedOption.label : d.tossDecision),
+                };
+
+                console.log("Restored saved toss:", state.toss[state.sport]);
+              }
             }
 
-            if (winner) {
-              var teams = tossTeams(state.sport);
-              var options = tossOptions(state.sport);
+            // Identify the actual batting team
+            c.battingTeamKey =
+              d.battingTeam === c.teamA.name
+                ? "A"
+                : d.battingTeam === c.teamB.name
+                ? "B"
+                : null;
 
-              var selectedOption = options.find(function (o) {
-                return o.value === d.tossDecision;
-              });
-
-              state.toss[state.sport] = {
-                winner: winner,
-                tossWinnerTeamId: d.tossWinnerTeamId,
-                tossDecision: d.tossDecision,
-                text:
-                  teams[winner].name +
-                  " won the toss and chose: " +
-                  (selectedOption ? selectedOption.label : d.tossDecision),
-              };
-
-              console.log("Restored saved toss:", state.toss[state.sport]);
+            // Load the current innings score into the actual batting team
+            if (c.battingTeamKey === "A") {
+              c.teamA.score = d.totalRuns != null ? d.totalRuns : 0;
+              c.teamA.wickets = d.wickets != null ? d.wickets : 0;
+              c.teamA.overs = (d.overs || 0) + "." + (d.balls || 0);
+            } else if (c.battingTeamKey === "B") {
+              c.teamB.score = d.totalRuns != null ? d.totalRuns : 0;
+              c.teamB.wickets = d.wickets != null ? d.wickets : 0;
+              c.teamB.overs = (d.overs || 0) + "." + (d.balls || 0);
+            } else {
+              console.error(
+                "Could not identify the batting team:",
+                d.battingTeam
+              );
             }
-          }
 
-          console.log("Actual Team A:", c.teamA.name);
-          console.log("Actual Team B:", c.teamB.name);
+            if (d.inningsNumber === 2 && c.battingTeamKey) {
+              var firstTeam = c.battingTeamKey === "A" ? c.teamB : c.teamA;
 
-          console.log("Final restored toss:", state.toss[state.sport]);
-        });
+              firstTeam.score = d.firstInningsTotalRuns || 0;
+              firstTeam.wickets = d.firstInningsWickets || 0;
+              firstTeam.overs =
+                (d.firstInningsOvers || 0) + "." + (d.firstInningsBalls || 0);
+            }
+
+            c.legalBalls = (d.overs || 0) * 6 + (d.balls || 0);
+
+            // Check whether an incoming batter is required
+            var needsOpeners =
+              d.matchStatus === "LIVE" &&
+              d.inningsNumber === 2 &&
+              !d.currentStriker &&
+              !d.currentNonStriker;
+
+            var needsIncomingBatter =
+              d.matchStatus === "LIVE" && !needsOpeners && !d.currentStriker;
+
+            c.awaitingBatter = needsIncomingBatter;
+            c.awaitingSlot = needsIncomingBatter ? "striker" : null;
+
+            state.startDialog = needsOpeners
+              ? {
+                  striker: "",
+                  nonStriker: "",
+                  bowler: "",
+                  error: "",
+                  battingKey: c.battingTeamKey,
+                  bowlingKey: c.battingTeamKey === "A" ? "B" : "A",
+                  secondInnings: true,
+                }
+              : null;
+
+            // Keep match active while waiting for the next batter
+            state.matchState = d;
+
+            state.started = d.matchStatus === "LIVE";
+
+            c.awaitingBatter = needsIncomingBatter;
+
+            c.awaitingSlot = !d.currentStriker
+              ? "striker"
+              : !d.currentNonStriker
+              ? "non-striker"
+              : null;
+
+            // Check whether the next bowler is required
+            var needsNextBowler =
+              d.matchStatus === "LIVE" &&
+              !needsIncomingBatter &&
+              d.awaitingNextBowler === true;
+
+            c.awaitingBowler = needsNextBowler;
+
+            console.log("Striker:", c.striker);
+            console.log("Non-striker:", c.nonStriker);
+            console.log("Bowler:", c.bowler);
+            console.log("Actual Team A:", c.teamA.name);
+            console.log("Actual Team B:", c.teamB.name);
+            console.log("Batting team:", c.battingTeamKey);
+            console.log("Awaiting incoming batter:", needsIncomingBatter);
+            console.log("Final restored toss:", state.toss[state.sport]);
+
+            // Refresh scoreboard after all data is loaded
+            render();
+
+            // Automatically open the required selection popup
+            if (needsIncomingBatter && !window.__ccIncomingBatterPopupOpen) {
+              window.__ccIncomingBatterPopupOpen = true;
+              openSquads("cricket");
+            } else if (needsNextBowler) {
+              state.picker = bowlerPicker();
+              render();
+            }
+          });
       })
       .catch(function (e) {
         console.warn("Could not load real match:", e);
@@ -581,12 +832,21 @@
       });
     });
   }
+
   function fielderPicker(how) {
     var c = state.cricket;
-    var opts = c.squads.B.players.map(function (p) {
-      return { label: p.name, value: p.name };
+
+    var bowlingTeamKey = c.battingTeamKey === "A" ? "B" : "A";
+
+    var opts = c.squads[bowlingTeamKey].players.map(function (p) {
+      return {
+        label: p.name,
+        value: p.id,
+      };
     });
-    opts.push({ label: "Skip", value: "" });
+
+    opts.push({ label: "Skip", value: null });
+
     return {
       kind: "fielder",
       how: how,
@@ -664,48 +924,85 @@
       }),
     };
   }
+
   function bowlerPicker() {
-    var c = state.cricket,
-      maxBalls = Math.ceil(c.oversLimit / 5) * 6;
-    var opts = c.squads.B.players
+    var c = state.cricket;
+    var maxBalls = (c.maxOversPerBowler || Math.ceil(c.oversLimit / 5)) * 6;
+
+    var bowlingTeamKey = c.battingTeamKey === "A" ? "B" : "A";
+
+    var opts = c.squads[bowlingTeamKey].players
       .filter(function (p) {
-        if (p.name === c.lastBowler) return false;
+        // Previous bowler cannot bowl consecutive overs
+        if (String(p.id) === String(c.bowler.id)) return false;
+
         var st = c.bowlers[p.name];
         return !(st && st.balls >= maxBalls);
       })
       .map(function (p) {
         var st = c.bowlers[p.name];
+
         return {
           label: p.name + (st ? " (" + ov(st.balls) + " ov)" : ""),
-          value: p.name,
+          value: String(p.id),
         };
       });
+
     return {
       kind: "bowler",
       title: "Select next bowler",
-      body: "Over complete. The same bowler cannot bowl two overs in a row.",
+      body: "Over complete. Select a different bowler for the next over.",
       options: opts,
     };
   }
-  function setBowler(name) {
+
+  function setBowler(playerId) {
+    // flow of working for choosing the next bowler
+    // 1. Scorer selects a bowler from the popup.
+    // 2. pickerChoose() calls setBowler() with the player's database ID.
+    // 3. setBowler() sends that ID to your Spring Boot endpoint.
+    // 4. Backend validates and saves the new bowler.
+    // 5. loadRealMatch() reloads the updated scoreboard.
     var c = state.cricket;
+
     if (!c.awaitingBowler) return;
-    pushHistory("cricket");
-    c.bowlers[c.bowler.name] = {
-      balls: c.bowler.balls,
-      runs: c.bowler.runs,
-      wickets: c.bowler.wickets,
-    };
-    var st = c.bowlers[name] || { balls: 0, runs: 0, wickets: 0 };
-    c.bowler = {
-      name: name,
-      balls: st.balls,
-      runs: st.runs,
-      wickets: st.wickets,
-    };
-    c.awaitingBowler = false;
-    logEvent("New bowler", name + " to bowl", true);
-    render();
+
+    fetch("/api/scorer/match/" + state.matchId + "/next-bowler", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        playerId: Number(playerId),
+      }),
+    })
+      .then(function (response) {
+        return response.json().then(function (data) {
+          if (!response.ok) {
+            throw new Error(
+              data.message || data.error || "Could not select next bowler"
+            );
+          }
+          return data;
+        });
+      })
+      .then(function () {
+        return loadRealMatch();
+      })
+      .then(function () {
+        logEvent("New bowler", state.cricket.bowler.name + " to bowl", true);
+        render();
+      })
+      .catch(function (error) {
+        console.error("Next bowler selection failed:", error);
+
+        notice("Bowler selection failed", error.message);
+
+        // Allow the scorer to try again.
+        state.cricket.awaitingBowler = true;
+        state.picker = bowlerPicker();
+        render();
+      });
   }
 
   function checkCricketResult() {
@@ -714,10 +1011,37 @@
     var a = c.teamA,
       b = c.teamB,
       res = "";
+    var maxW = c.maxWickets || 10;
+    var inningsEnded = a.wickets >= maxW || c.legalBalls >= c.oversLimit * 6;
+
+    // 1st innings: NEVER declare a winner. Only mark the innings as finished.
+    if (c.innings !== 2) {
+      if (inningsEnded && !c.inningsOver) {
+        c.inningsOver = true;
+        c.nextTarget = a.score + 1;
+        c.awaitingBowler = false;
+        c.awaitingBatter = false;
+        logEvent(
+          "Innings break",
+          a.name +
+            " " +
+            a.score +
+            "/" +
+            a.wickets +
+            " — target " +
+            c.nextTarget,
+          true
+        );
+      }
+      return;
+    }
+
+    // 2nd innings: a target must exist before anyone can win
+    if (!(c.target > 0)) return;
+
     if (a.score >= c.target) {
-      var wl = 10 - a.wickets;
-      res = a.name + " won by " + plural(wl, "wicket");
-    } else if (a.wickets >= 10 || c.legalBalls >= c.oversLimit * 6) {
+      res = a.name + " won by " + plural(maxW - a.wickets, "wicket");
+    } else if (inningsEnded) {
       if (a.score === c.target - 1) res = "Match tied";
       else res = b.name + " won by " + plural(c.target - 1 - a.score, "run");
     }
@@ -740,6 +1064,20 @@
       notice("Match completed", c.result);
       return;
     }
+    if (c.inningsOver) {
+      notice(
+        "Innings complete",
+        c.teamA.name +
+          " finished on " +
+          c.teamA.score +
+          "/" +
+          c.teamA.wickets +
+          ". The target is " +
+          c.nextTarget +
+          ". Start the 2nd innings to continue."
+      );
+      return;
+    }
     if (c.awaitingBatter) {
       notice(
         "Select next batter",
@@ -750,6 +1088,19 @@
     if (c.awaitingBowler) {
       state.picker = bowlerPicker();
       render();
+      return;
+    }
+    // Never allow scoring without all required players
+    if (
+      ["RUN", "WIDE", "NO_BALL", "BYE", "LEG_BYE", "WICKET_CONFIRM"].includes(
+        action.type
+      ) &&
+      (!c.striker || !c.nonStriker || !c.bowler)
+    ) {
+      notice(
+        "Players missing",
+        "Please select the striker, non-striker and bowler before scoring."
+      );
       return;
     }
     if (action.type === "WICKET_CONFIRM") {
@@ -774,6 +1125,25 @@
     ) {
       state.picker = extraPicker(action.type);
       render();
+      return;
+    }
+    // Send scoring event to backend
+    if (action.type === "RUN") {
+      var c = state.cricket;
+
+      if (!window.CricketWS || !CricketWS.isConnected()) {
+        notice("Connection error", "Scoring server is not connected.");
+        return;
+      }
+
+      CricketWS.sendBall({
+        runsOffBat: Number(action.value) || 0,
+        completedRuns: Number(action.value) || 0,
+        extraType: "NONE",
+        extraRuns: 0,
+        wicket: false,
+      });
+
       return;
     }
     applyCricket(action);
@@ -817,7 +1187,7 @@
           p.how = dismissalText(how, prev.bowler.name, action.fielder);
         }
       });
-      if (next.teamA.wickets < 10) {
+      if (next.teamA.wickets < (next.maxWickets || 10)) {
         var slot = next.striker.name === outName ? "striker" : "nonStriker";
         var queued = next.squads.A.players.filter(function (p) {
           return p.status === "next";
@@ -1639,12 +2009,39 @@
   /* =========================================================
      UNDO
      ========================================================= */
+
   function handleUndoConfirm() {
+    // For live cricket, use the latest ball from backend state
+    if (state.sport === "cricket" && state.cricket.latestEventId) {
+      var last =
+        state.cricket.recentBalls && state.cricket.recentBalls.length > 0
+          ? state.cricket.recentBalls[0]
+          : null;
+
+      state.pendingConfirm = {
+        title: "Undo last ball",
+        body: last
+          ? "Undo: " +
+            (last.label || "Ball") +
+            (last.detail ? " — " + last.detail : "")
+          : "Undo the last recorded ball?",
+        confirmLabel: "Undo",
+        danger: true,
+        kind: "undo",
+      };
+
+      render();
+      return;
+    }
+
+    // Existing local undo check for other sports
     if (!state.history.length) {
       notice("Nothing to undo", "There are no recorded actions to undo.");
       return;
     }
+
     var last = state.eventLog[0];
+
     state.pendingConfirm = {
       title: "Undo last action",
       body: last
@@ -1654,8 +2051,10 @@
       danger: true,
       kind: "undo",
     };
+
     render();
   }
+
   function doUndo() {
     var snap = state.history.pop();
     if (!snap) return;
@@ -1679,6 +2078,12 @@
         subIn = null,
         selPid = null,
         msg = "";
+
+      // Automatically open the batting team's squad
+      if (sport === "cricket") {
+        var initialData = dataFn();
+        currentTeam = initialData.battingTeam || "A";
+      }
       overlayEl = document.createElement("div");
       overlayEl.className = "cc-sq-overlay";
 
@@ -1733,20 +2138,26 @@
                     "</span>"
                   : "";
                 var actionBtn = "";
-                if (currentTeam === "A" && p.status === "yet")
+                if (
+                  currentTeam === (data.battingTeam || "A") &&
+                  p.status === "yet"
+                )
                   actionBtn =
                     '<button class="cc-sq-act" data-pid="' +
                     p.id +
                     '" data-action="next">' +
                     (data.awaiting ? "Send In" : "Send Next") +
                     "</button>";
-                else if (currentTeam === "A" && p.status === "next")
+                else if (
+                  currentTeam === (data.battingTeam || "A") &&
+                  p.status === "next"
+                )
                   actionBtn =
                     '<button class="cc-sq-act red" data-pid="' +
                     p.id +
                     '" data-action="next">Cancel Next</button>';
                 var showStats =
-                  currentTeam === "A" &&
+                  currentTeam === (data.battingTeam || "A") &&
                   (p.status === "bat" || p.status === "out");
                 var howHtml =
                   showStats && p.how
@@ -1992,17 +2403,22 @@
 
   function openSquads(sportName) {
     if (!window.CCSquads || !state) return;
+
     var sp = sportName || state.sport;
+
     window.CCSquads.open({
       sport: sp,
+
       getData: function () {
         var s = state[sp];
+
         return {
           teams: s.squads,
-          battingTeam: sp === "cricket" ? "A" : null,
+          battingTeam: sp === "cricket" ? s.battingTeamKey || "A" : null,
           awaiting: sp === "cricket" && !!s.awaitingBatter,
         };
       },
+
       onAction: squadsAction,
     });
   }
@@ -2020,29 +2436,89 @@
 
     if (a.sport === "cricket" && a.action === "next") {
       if (p.status === "out" || p.status === "bat") return;
-      var wasNext = p.status === "next",
-        filling = s.awaitingBatter;
-      pushHistory("cricket");
-      s.squads.A.players.forEach(function (x) {
-        if (x.status === "next") x.status = "yet";
-      });
+
+      var filling = s.awaitingBatter;
+      var battingKey = s.battingTeamKey || "A";
+
+      // Incoming batter selection
       if (filling) {
-        p.status = "bat";
-        s[s.awaitingSlot || "striker"] = { name: p.name, runs: 0, balls: 0 };
-        s.awaitingBatter = false;
-        s.awaitingSlot = null;
-        logEvent("New batter", p.name + " comes in", true);
-      } else if (wasNext) {
+        // Only select a player from the batting team
+        if (a.team !== battingKey) {
+          notice("Invalid player", "Select a player from the batting team.");
+          return;
+        }
+
+        // Prevent duplicate requests
+        if (s.incomingBatterPending) return;
+
+        s.incomingBatterPending = true;
+
+        fetch("/api/scorer/match/" + state.matchId + "/incoming-batter", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            playerId: Number(p.id),
+          }),
+        })
+          .then(function (r) {
+            return r.json().then(function (data) {
+              if (!r.ok) {
+                throw new Error(
+                  data.error ||
+                    data.message ||
+                    "Could not select incoming batter"
+                );
+              }
+
+              return data;
+            });
+          })
+          .then(function (matchState) {
+            s.incomingBatterPending = false;
+
+            console.log("Incoming batter selected:", matchState);
+
+            // Close squad popup
+            window.CCSquads.close();
+
+            window.__ccIncomingBatterPopupOpen = false;
+
+            // Reload actual match state from database
+            return loadRealMatch();
+          })
+          .catch(function (error) {
+            s.incomingBatterPending = false;
+
+            console.error("Incoming batter error:", error);
+
+            notice("Selection failed", error.message);
+          });
+
+        return;
+      }
+
+      // Normal next-batter queue behaviour
+      var wasNext = p.status === "next";
+
+      pushHistory("cricket");
+
+      s.squads[battingKey].players.forEach(function (x) {
+        if (x.status === "next") {
+          x.status = "yet";
+        }
+      });
+
+      if (wasNext) {
         logEvent("Next batter cancelled", p.name);
       } else {
         p.status = "next";
+
         logEvent("Next batter", p.name + " is next in");
       }
+
       render();
-      if (filling && s.awaitingBowler && state.status === "live" && !s.result) {
-        state.picker = bowlerPicker();
-        render();
-      }
     } else if (a.sport === "kabaddi") {
       var goOn = a.action === "to_mat";
       if (p.on === goOn) return;
@@ -2348,24 +2824,31 @@
       .then(function () {
         var c = state.cricket;
 
-        var battingPlayers = c.squads[battingKey].players;
-        var bowlingPlayers = c.squads[bowlingKey].players;
+        var battingSquad = c.squads[battingKey];
+        var bowlingSquad = c.squads[bowlingKey];
 
-        var battingTeamName = c["team" + battingKey].name;
-        var bowlingTeamName = c["team" + bowlingKey].name;
+        if (!battingSquad || !bowlingSquad) {
+          throw new Error("Team squads are missing.");
+        }
 
-        console.log("Batting team:", battingTeamName);
-        console.log("Bowling team:", bowlingTeamName);
+        var battingPlayers = battingSquad.players || [];
+        var bowlingPlayers = bowlingSquad.players || [];
+
+        console.log("Batting team:", battingSquad.name);
+        console.log("Bowling team:", bowlingSquad.name);
+        // Check batting team players
 
         // Check batting team players
         if (battingPlayers.length < 2) {
-          alert(battingTeamName + " must have at least 2 registered players.");
+          alert(
+            battingSquad.name + " must have at least 2 registered players."
+          );
           return;
         }
 
         // Check bowling team players
         if (bowlingPlayers.length < 1) {
-          alert(bowlingTeamName + " must have at least 1 registered player.");
+          alert(bowlingSquad.name + " must have at least 1 registered player.");
           return;
         }
 
@@ -2465,16 +2948,36 @@
   function confirmStart() {
     var d = state.startDialog;
     var c = state.cricket;
-
     var toss = state.toss[state.sport];
 
     if (!d || !toss) return;
 
+    // Prevent starting an already-started match
+    if (
+      (state.started || state.matchState?.matchStatus === "LIVE") &&
+      !d.secondInnings
+    ) {
+      console.warn("Match is already LIVE. Ignoring start request.");
+
+      state.startDialog = null;
+      render();
+      return;
+    }
+
     var battingKey = d.battingKey;
     var bowlingKey = d.bowlingKey;
 
-    var battingPlayers = c.squads[battingKey].players;
-    var bowlingPlayers = c.squads[bowlingKey].players;
+    var battingSquad = c.squads[battingKey];
+    var bowlingSquad = c.squads[bowlingKey];
+
+    if (!battingSquad || !bowlingSquad) {
+      d.error = "Could not load the selected team squads.";
+      render();
+      return;
+    }
+
+    var battingPlayers = battingSquad.players || [];
+    var bowlingPlayers = bowlingSquad.players || [];
 
     d.striker = root.querySelector("#ccStartStriker").value;
     d.nonStriker = root.querySelector("#ccStartNonStriker").value;
@@ -2492,7 +2995,6 @@
       return;
     }
 
-    // Find selected players in the correct squads
     var strikerPlayer = battingPlayers.find(function (p) {
       return String(p.id) === String(d.striker);
     });
@@ -2511,8 +3013,18 @@
       return;
     }
 
-    // Send actual database player IDs to backend
-    fetch("/api/scorer/match/" + state.matchId + "/start", {
+    var confirmButton = root.querySelector("#ccStartConfirm");
+
+    if (confirmButton) {
+      confirmButton.disabled = true;
+      confirmButton.textContent = "STARTING...";
+    }
+
+    var startUrl = d.secondInnings
+      ? "/api/scorer/match/" + state.matchId + "/start-second-innings"
+      : "/api/scorer/match/" + state.matchId + "/start";
+
+    fetch(startUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -2526,29 +3038,36 @@
       .then(function (r) {
         return r.json().then(function (response) {
           if (!r.ok) {
-            throw new Error(response.error || "Could not start match");
+            throw new Error(
+              response.error || response.message || "Could not start match"
+            );
           }
-
           return response;
         });
       })
-      .then(function () {
+      .then(function (matchState) {
+        // Store the authoritative state returned by the backend.
+        state.matchState = matchState;
+
         strikerPlayer.status = "bat";
         nonStrikerPlayer.status = "bat";
 
         c.striker = {
+          id: strikerPlayer.id,
           name: strikerPlayer.name,
           runs: 0,
           balls: 0,
         };
 
         c.nonStriker = {
+          id: nonStrikerPlayer.id,
           name: nonStrikerPlayer.name,
           runs: 0,
           balls: 0,
         };
 
         c.bowler = {
+          id: bowlerPlayer.id,
           name: bowlerPlayer.name,
           balls: 0,
           runs: 0,
@@ -2570,12 +3089,18 @@
         );
 
         render();
+
+        console.log("MATCH STARTED - BACKEND STATE:", matchState);
       })
       .catch(function (e) {
         d.error = e.message;
+
         render();
+
+        console.error("START MATCH ERROR:", e);
       });
   }
+
   /* =========================================================
      RENDERING
      ========================================================= */
@@ -2585,11 +3110,21 @@
 
   function renderCricket() {
     var c = state.cricket;
+    // Identify the actual batting and bowling teams
+    var battingTeam = c.battingTeamKey === "B" ? c.teamB : c.teamA;
+
+    var bowlingTeam = c.battingTeamKey === "B" ? c.teamA : c.teamB;
+
+    var bowler = c.bowler || { name: "—", balls: 0, runs: 0, wickets: 0 };
+
     var remaining = Math.max(0, c.oversLimit * 6 - c.legalBalls);
-    var need = Math.max(0, c.target - c.teamA.score);
+
+    var need = Math.max(0, c.target - battingTeam.score);
+
     var runRate = c.legalBalls
-      ? (c.teamA.score / (c.legalBalls / 6)).toFixed(2)
+      ? (battingTeam.score / (c.legalBalls / 6)).toFixed(2)
       : "0.00";
+
     var requiredRate = remaining ? (need / (remaining / 6)).toFixed(2) : "—";
 
     function team(t, overs, cls) {
@@ -2622,6 +3157,13 @@
       );
     }
     function player(p, cls) {
+      // Handle missing striker or non-striker
+      p = p || {
+        name: "—",
+        runs: 0,
+        balls: 0,
+      };
+
       return (
         '<div class="cc-cr-player' +
         (cls ? " " + cls : "") +
@@ -2629,9 +3171,9 @@
         escapeHtml(p.name) +
         (cls === "striker" ? " <b>*</b>" : "") +
         "</span><strong>" +
-        p.runs +
+        (p.runs || 0) +
         " <small>(" +
-        p.balls +
+        (p.balls || 0) +
         ")</small></strong></div>"
       );
     }
@@ -2643,6 +3185,20 @@
         escapeHtml(c.result) +
         "</strong></div>";
     if (c.freeHit) banners += '<div class="cc-cr-freehit">FREE HIT</div>';
+    if (c.innings === 2 && c.target > 0 && !c.result)
+      banners +=
+        '<div class="cc-cr-alert"><span>' +
+        escapeHtml(battingTeam.name) +
+        " need " +
+        need +
+        " runs in " +
+        remaining +
+        " balls</span></div>";
+    if (c.inningsOver && !c.result)
+      banners +=
+        '<div class="cc-cr-alert"><span>Innings complete — target ' +
+        c.nextTarget +
+        "</span></div>";
     if (c.awaitingBatter)
       banners +=
         '<div class="cc-cr-alert"><span>Wicket! Select the next batter to continue.</span><button data-action="OPEN_SQUADS">Select batter</button></div>';
@@ -2660,27 +3216,34 @@
       '<div class="cc-sb-grid">' +
       '<div class="cc-sb-info">' +
       '<div class="cc-cr-score">' +
-      team(c.teamA, ov(c.legalBalls), "batting") +
-      team(c.teamB, c.teamB.overs || "20.0", "") +
+      (c.battingTeamKey === "B"
+        ? team(c.teamB, ov(c.legalBalls), "batting") +
+          team(c.teamA, c.teamA.overs || "0.0", "")
+        : team(c.teamA, ov(c.legalBalls), "batting") +
+          team(c.teamB, c.teamB.overs || "0.0", "")) +
       "</div>" +
       '<div class="cc-cr-stats">' +
       stat("Run rate", runRate) +
-      stat("Target", c.target) +
-      stat("Need", need + " off " + remaining) +
-      stat("Req. rate", requiredRate) +
+      (c.innings === 2 && c.target > 0
+        ? stat("Target", c.target) +
+          stat("Need", need + " off " + remaining) +
+          stat("Req. rate", requiredRate)
+        : stat("Innings", "1st") +
+          stat("Overs", ov(c.legalBalls) + " / " + c.oversLimit) +
+          stat("Wickets", battingTeam.wickets + " / " + (c.maxWickets || 10))) +
       "</div>" +
       '<div class="cc-cr-batters"><div class="cc-cr-section-title">BATTING</div>' +
       player(c.striker, "striker") +
       player(c.nonStriker, "") +
       "</div>" +
       '<div class="cc-cr-bowler"><div class="cc-cr-section-title">BOWLING</div><div class="cc-cr-player"><span>' +
-      escapeHtml(c.bowler.name) +
+      escapeHtml(c.bowler ? c.bowler.name : "—") +
       "</span><strong>" +
-      ov(c.bowler.balls) +
+      ov(c.bowler ? c.bowler.balls : 0) +
       " <small>ov</small> · " +
-      c.bowler.runs +
+      (c.bowler ? c.bowler.runs : 0) +
       " <small>runs</small> · " +
-      c.bowler.wickets +
+      (c.bowler ? c.bowler.wickets : 0) +
       " <small>wkts</small></strong></div></div>" +
       '<div class="cc-cr-over"><div class="cc-cr-section-title">THIS OVER</div><div class="cc-cr-balls">' +
       c.currentOverBalls
@@ -2700,7 +3263,7 @@
       banners +
       '<div class="cc-cr-actions">' +
       [0, 1, 2, 3, 4, 6].map(runBtn).join("") +
-      '<button data-action="WICKET_CONFIRM" class="danger">WICKET</button>' +
+      '<button data-action="WICKET_CONFIRM" data-id="wicket-confirm" class="danger">WICKET</button>' +
       '<button data-action="WIDE">WIDE</button><button data-action="NO_BALL">NO BALL</button><button data-action="BYE">BYE</button><button data-action="LEG_BYE">LEG BYE</button></div>' +
       '<div class="cc-cr-tools"><button data-action="OPEN_SQUADS">Manage squads</button><button data-action="SWAP_STRIKE">Swap strike</button><button data-action="UNDO_CONFIRM">' +
       icon("undo", 13) +
@@ -3316,7 +3879,16 @@
     var statusSelect = root.querySelector("#ccStatusSelect");
     if (statusSelect)
       statusSelect.addEventListener("change", function (e) {
-        state.status = e.target.value;
+        var v = e.target.value;
+        var s = state[state.sport];
+        if (v === "completed" && !(s && s.result)) {
+          notice(
+            "Match not finished",
+            "A match can only be marked COMPLETED after the result is decided."
+          );
+          return;
+        }
+        state.status = v;
         render();
       });
 
@@ -3378,6 +3950,85 @@
     });
   }
 
+  function sendCricketWicket(how, fielderId) {
+    var c = state.cricket;
+
+    if (!window.CricketWS || !CricketWS.isConnected()) {
+      notice("Connection error", "Scoring server is not connected.");
+      return;
+    }
+
+    if (!c.striker || !c.striker.id) {
+      notice("Error", "Could not identify the dismissed batter.");
+      return;
+    }
+
+    var wicketTypes = {
+      Bowled: "BOWLED",
+      Caught: "CAUGHT",
+      LBW: "LBW",
+      "Run out": "RUN_OUT",
+      Stumped: "STUMPED",
+      "Hit wicket": "HIT_WICKET",
+    };
+
+    var wicketType = wicketTypes[how];
+
+    if (!wicketType) {
+      notice("Error", "Invalid dismissal type.");
+      return;
+    }
+
+    var sent = CricketWS.sendBall({
+      runsOffBat: 0,
+      completedRuns: 0,
+      extraType: "NONE",
+      extraRuns: 0,
+      wicket: true,
+      wicketType: wicketType,
+      dismissedBatterId: Number(c.striker.id),
+      newBatterId: null,
+      fielderId: fielderId == null ? null : Number(fielderId),
+    });
+
+    if (!sent) {
+      notice("Scoring error", "Could not send the wicket to the server.");
+    }
+  }
+  function sendCricketExtra(extraType, selectedRuns) {
+    var runs = Number(selectedRuns) || 0;
+
+    var runsOffBat = 0;
+    var extraRuns = runs;
+
+    // Wide includes the mandatory 1-run penalty.
+    if (extraType === "WIDE") {
+      extraRuns = 1 + runs;
+    }
+
+    // No-ball includes 1 penalty run plus runs scored off the bat.
+    else if (extraType === "NO_BALL") {
+      runsOffBat = runs;
+      extraRuns = 1;
+    }
+
+    if (!window.CricketWS || !CricketWS.isConnected()) {
+      notice("Connection error", "Scoring server is not connected.");
+      return;
+    }
+
+    var sent = CricketWS.sendBall({
+      runsOffBat: runsOffBat,
+      completedRuns: runs,
+      extraType: extraType,
+      extraRuns: extraRuns,
+      wicket: false,
+    });
+
+    if (!sent) {
+      notice("Scoring error", "Could not send the extra delivery.");
+    }
+  }
   function pickerChoose(i) {
     var p = state.picker;
     if (!p) return;
@@ -3405,11 +4056,11 @@
       if (["Caught", "Stumped", "Run out"].indexOf(o.value) !== -1) {
         state.picker = fielderPicker(o.value);
         render();
-      } else applyCricket({ type: "WICKET", how: o.value });
+      } else sendCricketWicket(o.value, null);
     } else if (p.kind === "fielder") {
-      applyCricket({ type: "WICKET", how: p.how, fielder: o.value });
+      sendCricketWicket(p.how, o.value);
     } else if (p.kind === "extra") {
-      applyCricket({ type: p.extraType, value: o.value });
+      sendCricketExtra(p.extraType, o.value);
     } else if (p.kind === "bowler") {
       setBowler(o.value);
     } else if (p.kind === "kb-raider") {
@@ -3495,17 +4146,54 @@
       render();
       return;
     }
+
     if (pc.kind === "raid-timer-unlock") {
       state.kabaddi.raidTimerLocked = false;
       render();
       return;
     }
+
     if (pc.kind === "kabaddi-allout") {
       applyKabaddi({ type: "ALL_OUT" });
       return;
     }
-    if (pc.kind === "undo") doUndo();
-    else if (pc.kind === "lock") state.status = "paused";
+
+    if (pc.kind === "undo") {
+      if (state.sport === "cricket") {
+        // Get the latest ball event ID from backend state
+        var latestEventId = state.cricket.latestEventId;
+
+        if (!latestEventId) {
+          notice(
+            "Nothing to undo",
+            "There is no recorded cricket ball to undo."
+          );
+          render();
+          return;
+        }
+
+        // Send Undo request to backend
+        if (
+          !window.CricketWS ||
+          typeof window.CricketWS.sendUndo !== "function"
+        ) {
+          notice(
+            "Undo unavailable",
+            "Cricket scoring connection is not ready."
+          );
+          render();
+          return;
+        }
+
+        window.CricketWS.sendUndo(latestEventId);
+      } else {
+        // Preserve existing local Undo for other sports
+        doUndo();
+      }
+    } else if (pc.kind === "lock") {
+      state.status = "paused";
+    }
+
     render();
   }
 
@@ -3669,6 +4357,1886 @@
     document.head.appendChild(el);
   }
 
+  /* #########################################################################
+     ### MATCH RULES — START  (search for "MATCH RULES" to find everything)  ###
+     #########################################################################
+     Added to this file as separate blocks. No existing code was changed.
+       [1/2] the Match Rules screen (rules per sport, saved per tournament)
+       [2/2] the "Match Rules" sidebar item (between Participants and Fixtures)
+     This file must be loaded ONCE on the tournament MANAGE page itself (a
+     <script> tag in the manage page template), NOT only on the Live Scoring /
+     scorekeeper screen. Then the sidebar item shows in every section.
+     DEBUG: open the browser console and look for lines starting with [MatchRules].
+            Turn them off by setting MR_DEBUG = false below.
+     ######################################################################### */
+  var MR_DEBUG = true;
+  function mrLog() {
+    if (MR_DEBUG && window.console)
+      console.log.apply(
+        console,
+        ["[MatchRules]"].concat([].slice.call(arguments))
+      );
+  }
+
+  /* ===== MATCH RULES [1/2]: the Match Rules screen ===== */
+  /* =========================================================
+     CHAMPIONCALL — MATCH RULES (organizer sidebar section)
+     Organizer sets the rules per sport BEFORE creating fixtures.
+     Self-contained: renders its own UI and injects its own CSS.
+
+     NEW: the screen opens on the tab of the tournament's own sport
+     (cricket / football / kabaddi) instead of always opening cricket.
+     The sport is read by detectSport() from one of:
+       1) window.TOURNAMENT_SPORT
+       2) <input type="hidden" id="tournamentSport" value="FOOTBALL">
+       3) any element with data-tournament-sport="FOOTBALL"
+       4) <meta name="tournament-sport" content="FOOTBALL">
+     If none is found it falls back to cricket.
+
+     Public API
+       window.initMatchRules()     mount into #matchRulesRoot
+       window.destroyMatchRules()  unmount
+       window.CCMatchRules.get(tournamentId, sport)  -> saved rules or null
+         (sport: "cricket" | "football" | "kabaddi" | "tournament")
+
+     Storage
+       - Server (when available):
+           GET  /api/organizer/tournament/{id}/rules
+           POST /api/organizer/tournament/{id}/rules
+       - Always also saved in this browser (localStorage) as a fallback:
+           cc_match_rules_{id}_{sport}
+           cc_match_rules_{id}   (cricket only, the key the scorekeeper already reads)
+     ========================================================= */
+  (function () {
+    "use strict";
+
+    var SPORTS = [
+      ["cricket", "CRICKET"],
+      ["football", "FOOTBALL"],
+      ["kabaddi", "KABADDI"],
+      ["tournament", "ALL SPORTS"],
+    ];
+    var root = null;
+    var S = null;
+
+    /* ---------------- helpers ---------------- */
+    function esc(v) {
+      return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+        return {
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        }[c];
+      });
+    }
+    function clone(o) {
+      return JSON.parse(JSON.stringify(o));
+    }
+    function getPath(o, p) {
+      return p.split(".").reduce(function (a, k) {
+        return a == null ? undefined : a[k];
+      }, o);
+    }
+    function setPath(o, p, v) {
+      var ks = p.split("."),
+        c = o;
+      for (var i = 0; i < ks.length - 1; i++) {
+        if (typeof c[ks[i]] !== "object" || c[ks[i]] === null) c[ks[i]] = {};
+        c = c[ks[i]];
+      }
+      c[ks[ks.length - 1]] = v;
+    }
+    function isNum(v) {
+      return typeof v === "number" && isFinite(v);
+    }
+    function deepMerge(base, over) {
+      Object.keys(over || {}).forEach(function (k) {
+        var b = base[k],
+          o = over[k];
+        if (
+          o &&
+          typeof o === "object" &&
+          !Array.isArray(o) &&
+          b &&
+          typeof b === "object" &&
+          !Array.isArray(b)
+        )
+          deepMerge(b, o);
+        else base[k] = o;
+      });
+      return base;
+    }
+
+    /* ---------------- default rules (from the rules we agreed) ---------------- */
+    var DEFAULTS = {
+      cricket: {
+        overs: 20,
+        players: 11,
+        maxWickets: 10,
+        ballsPerOver: 6,
+        maxOversPerBowler: 4,
+        powerplayOvers: 6,
+        wideAddsRun: true,
+        noBallAddsRun: true,
+        freeHitOnNoBall: true,
+        superOver: true,
+        minOversForResult: 5,
+        points: { win: 2, tie: 1, noResult: 1, loss: 0 },
+        tieBreakers: ["points", "netRunRate"],
+      },
+      football: {
+        playersOnField: 11,
+        squadSize: 18,
+        substitutes: 7,
+        halves: 2,
+        minutesPerHalf: 45,
+        halfTimeMinutes: 15,
+        drawAllowed: true,
+        extraTime: false,
+        extraTimeMinutes: 15,
+        penaltyShootout: false,
+        penaltyKicks: 5,
+        offside: true,
+        yellowsForSuspension: 2,
+        points: { win: 3, draw: 1, loss: 0 },
+        tieBreakers: [
+          "points",
+          "goalDifference",
+          "goalsScored",
+          "headToHead",
+          "fewestCards",
+        ],
+      },
+      kabaddi: {
+        playersOnMat: 7,
+        squadSize: 12,
+        substitutes: 5,
+        halves: 2,
+        minutesPerHalf: 20,
+        breakMinutes: 5,
+        raidSeconds: 30,
+        doOrDie: true,
+        bonusMinDefenders: 6,
+        superTackle: true,
+        superTackleMaxDefenders: 3,
+        allOutBonus: 2,
+        timeoutsPerHalf: 2,
+        timeoutSeconds: 30,
+        tieBreak: "GOLDEN_RAID",
+        pointsMode: "SIMPLE",
+        pointsSimple: { win: 2, tie: 1, loss: 0 },
+        pointsPro: { win: 5, tie: 3, lossWithin7: 1, loss: 0 },
+        tieBreakers: ["points", "scoreDifference"],
+      },
+      tournament: {
+        tournamentType: "LEAGUE",
+        minPlayers: 11,
+        maxPlayers: 15,
+        category: "MEN",
+        walkoverRule: "OPPONENT_WINS",
+        abandonedRule: "ORGANIZER_DECIDES",
+      },
+    };
+
+    var PRESETS = {
+      cricket: [
+        {
+          id: "T20",
+          label: "T20 · 20 overs",
+          set: { overs: 20, powerplayOvers: 6, minOversForResult: 5 },
+        },
+        {
+          id: "T10",
+          label: "T10 · 10 overs",
+          set: { overs: 10, powerplayOvers: 3, minOversForResult: 3 },
+        },
+        {
+          id: "T5",
+          label: "5 overs",
+          set: { overs: 5, powerplayOvers: 2, minOversForResult: 2 },
+        },
+      ],
+      football: [
+        {
+          id: "F11",
+          label: "11-a-side",
+          set: {
+            playersOnField: 11,
+            squadSize: 18,
+            substitutes: 7,
+            minutesPerHalf: 45,
+            halfTimeMinutes: 15,
+            offside: true,
+          },
+        },
+        {
+          id: "F7",
+          label: "7-a-side",
+          set: {
+            playersOnField: 7,
+            squadSize: 12,
+            substitutes: 5,
+            minutesPerHalf: 25,
+            halfTimeMinutes: 10,
+            offside: false,
+          },
+        },
+        {
+          id: "F5",
+          label: "5-a-side",
+          set: {
+            playersOnField: 5,
+            squadSize: 9,
+            substitutes: 4,
+            minutesPerHalf: 15,
+            halfTimeMinutes: 5,
+            offside: false,
+          },
+        },
+      ],
+      kabaddi: [
+        {
+          id: "KS",
+          label: "Standard · simple points",
+          set: { pointsMode: "SIMPLE" },
+        },
+        { id: "KP", label: "Pro style points", set: { pointsMode: "PRO" } },
+      ],
+    };
+
+    var TB_LABEL = {
+      points: "Points",
+      netRunRate: "Net run rate",
+      goalDifference: "Goal difference",
+      goalsScored: "Goals scored",
+      headToHead: "Head-to-head",
+      fewestCards: "Fewest cards",
+      scoreDifference: "Score difference",
+    };
+
+    var INTRO = {
+      cricket:
+        "Overs, players, wickets, bowler limits and special rules. The scorekeeper follows exactly these values.",
+      football:
+        "Squad, halves, extra time, penalties and cards. Set draw rules to match league or knockout.",
+      kabaddi:
+        "Raid timer, do-or-die, bonus, super tackle, all-out and timeouts.",
+      tournament: "Rules shared by every sport in this tournament.",
+    };
+    var TOSS_NOTE = {
+      cricket: "Who bats first is decided by the toss on match day.",
+      football: "Who kicks off is decided by the toss on match day.",
+      kabaddi: "Who raids first is decided by the toss on match day.",
+      tournament: "",
+    };
+
+    /* ---------------- form definition ---------------- */
+    function N(k, label, min, max, extra) {
+      return Object.assign(
+        { k: k, label: label, t: "num", min: min, max: max },
+        extra || {}
+      );
+    }
+    function B(k, label, extra) {
+      return Object.assign({ k: k, label: label, t: "bool" }, extra || {});
+    }
+    function SEL(k, label, opts, extra) {
+      return Object.assign(
+        { k: k, label: label, t: "sel", opts: opts },
+        extra || {}
+      );
+    }
+
+    var GROUPS = {
+      cricket: [
+        {
+          title: "Match format",
+          items: [
+            N("overs", "Overs per innings", 1, 50, {
+              unit: "overs",
+              hint: "20, 10, 5 or any custom number",
+            }),
+            N("players", "Players per team", 2, 15, { hint: "Usually 11" }),
+            N("maxWickets", "Max wickets", 1, 14, {
+              hint: "Players minus 1 (filled automatically)",
+            }),
+            N("ballsPerOver", "Balls per over", 1, 10, { hint: "Normally 6" }),
+            N("maxOversPerBowler", "Max overs per bowler", 1, 50, {
+              unit: "overs",
+              hint: "Total overs ÷ 5 (filled automatically)",
+            }),
+            N("powerplayOvers", "Powerplay overs", 0, 50, {
+              unit: "overs",
+              hint: "Optional. 0 means no powerplay",
+            }),
+          ],
+        },
+        {
+          title: "Extras & special rules",
+          items: [
+            B("wideAddsRun", "Wide gives 1 extra run, ball bowled again"),
+            B("noBallAddsRun", "No ball gives 1 extra run, ball bowled again"),
+            B("freeHitOnNoBall", "Free hit after a no ball"),
+            B("superOver", "Super over if the match ties"),
+            N("minOversForResult", "Min overs needed for a result", 1, 50, {
+              unit: "overs",
+              hint: "If rain stops play",
+            }),
+          ],
+        },
+        {
+          title: "Points",
+          items: [
+            N("points.win", "Win", 0, 20),
+            N("points.tie", "Tie", 0, 20),
+            N("points.noResult", "No result", 0, 20),
+            N("points.loss", "Loss", 0, 20),
+          ],
+        },
+      ],
+      football: [
+        {
+          title: "Match format",
+          items: [
+            SEL("playersOnField", "Players on the field", [
+              [11, "11 a side"],
+              [7, "7 a side"],
+              [5, "5 a side"],
+            ]),
+            N("squadSize", "Squad size", 5, 30),
+            N("substitutes", "Substitutes allowed", 0, 20),
+            N("halves", "Number of halves", 1, 4),
+            N("minutesPerHalf", "Minutes per half", 5, 60, { unit: "min" }),
+            N("halfTimeMinutes", "Half-time break", 0, 30, { unit: "min" }),
+          ],
+        },
+        {
+          title: "Draws, extra time & penalties",
+          items: [
+            B("drawAllowed", "Draw allowed", {
+              hint: "Yes in league, no in knockout",
+            }),
+            B("extraTime", "Extra time"),
+            N("extraTimeMinutes", "Extra time per half", 1, 30, {
+              unit: "min",
+              showIf: function (r) {
+                return !!r.extraTime;
+              },
+            }),
+            B("penaltyShootout", "Penalty shootout"),
+            N("penaltyKicks", "Kicks each before sudden death", 1, 10, {
+              showIf: function (r) {
+                return !!r.penaltyShootout;
+              },
+            }),
+          ],
+        },
+        {
+          title: "Game rules",
+          items: [
+            B("offside", "Offside rule", {
+              hint: "Small-sided games often turn it off",
+            }),
+            N("yellowsForSuspension", "Yellow cards for a sending-off", 1, 5),
+          ],
+        },
+        {
+          title: "Points",
+          items: [
+            N("points.win", "Win", 0, 20),
+            N("points.draw", "Draw", 0, 20),
+            N("points.loss", "Loss", 0, 20),
+          ],
+        },
+      ],
+      kabaddi: [
+        {
+          title: "Match format",
+          items: [
+            N("playersOnMat", "Players on the mat", 3, 9),
+            N("squadSize", "Squad size", 5, 20, { hint: "Usually 12" }),
+            N("substitutes", "Substitutes", 0, 10),
+            N("halves", "Number of halves", 1, 4),
+            N("minutesPerHalf", "Minutes per half", 5, 30, { unit: "min" }),
+            N("breakMinutes", "Half-time break", 0, 15, { unit: "min" }),
+          ],
+        },
+        {
+          title: "Raid rules",
+          items: [
+            N("raidSeconds", "Raid time limit", 0, 120, {
+              unit: "sec",
+              hint: "0 means no raid timer",
+            }),
+            B("doOrDie", "Do-or-die raid on the 3rd empty raid"),
+            N("bonusMinDefenders", "Bonus point needs defenders", 1, 9, {
+              hint: "Only if the defending team has this many or more",
+            }),
+            B("superTackle", "Super tackle"),
+            N(
+              "superTackleMaxDefenders",
+              "Super tackle when defenders are",
+              1,
+              6,
+              {
+                unit: "or fewer",
+                showIf: function (r) {
+                  return !!r.superTackle;
+                },
+              }
+            ),
+            N("allOutBonus", "All-out bonus points", 0, 5),
+          ],
+        },
+        {
+          title: "Timeouts & tie-break",
+          items: [
+            N("timeoutsPerHalf", "Timeouts per half", 0, 5),
+            N("timeoutSeconds", "Timeout length", 10, 120, { unit: "sec" }),
+            SEL("tieBreak", "If the match is tied", [
+              ["GOLDEN_RAID", "Golden raid"],
+              ["FIVE_RAIDS", "5 raids each"],
+            ]),
+          ],
+        },
+        {
+          title: "Points",
+          items: [
+            SEL("pointsMode", "Points style", [
+              ["SIMPLE", "Simple: win 2, tie 1, loss 0"],
+              ["PRO", "Pro style: win 5, tie 3, small loss 1"],
+            ]),
+            N("pointsSimple.win", "Win", 0, 20, {
+              showIf: function (r) {
+                return r.pointsMode !== "PRO";
+              },
+            }),
+            N("pointsSimple.tie", "Tie", 0, 20, {
+              showIf: function (r) {
+                return r.pointsMode !== "PRO";
+              },
+            }),
+            N("pointsSimple.loss", "Loss", 0, 20, {
+              showIf: function (r) {
+                return r.pointsMode !== "PRO";
+              },
+            }),
+            N("pointsPro.win", "Win", 0, 20, {
+              showIf: function (r) {
+                return r.pointsMode === "PRO";
+              },
+            }),
+            N("pointsPro.tie", "Tie", 0, 20, {
+              showIf: function (r) {
+                return r.pointsMode === "PRO";
+              },
+            }),
+            N("pointsPro.lossWithin7", "Loss by 7 points or less", 0, 20, {
+              showIf: function (r) {
+                return r.pointsMode === "PRO";
+              },
+            }),
+            N("pointsPro.loss", "Big loss", 0, 20, {
+              showIf: function (r) {
+                return r.pointsMode === "PRO";
+              },
+            }),
+          ],
+        },
+      ],
+      tournament: [
+        {
+          title: "Tournament",
+          items: [
+            SEL("tournamentType", "Tournament type", [
+              ["LEAGUE", "League"],
+              ["KNOCKOUT", "Knockout"],
+              ["GROUPS_KNOCKOUT", "Groups + knockout"],
+            ]),
+            SEL("category", "Player category", [
+              ["MEN", "Men"],
+              ["WOMEN", "Women"],
+              ["UNDER_18", "Under-18"],
+              ["MIXED", "Mixed"],
+            ]),
+            N("minPlayers", "Min players per team", 1, 30),
+            N("maxPlayers", "Max players per team", 1, 40),
+          ],
+        },
+        {
+          title: "Special situations",
+          items: [
+            SEL("walkoverRule", "Team does not show up (walkover)", [
+              ["OPPONENT_WINS", "Opponent gets the win"],
+              ["MATCH_CANCELLED", "Match is cancelled"],
+              ["ORGANIZER_DECIDES", "Organizer decides"],
+            ]),
+            SEL("abandonedRule", "Match abandoned or postponed", [
+              ["REPLAY", "Replay the match"],
+              ["SHARE_POINTS", "Share the points"],
+              ["ORGANIZER_DECIDES", "Organizer decides"],
+            ]),
+          ],
+        },
+      ],
+    };
+
+    function fieldMap(sport) {
+      var m = {};
+      GROUPS[sport].forEach(function (g) {
+        g.items.forEach(function (f) {
+          m[f.k] = f;
+        });
+      });
+      return m;
+    }
+
+    /* ---------------- derived values (cricket) ---------------- */
+    function applyAuto(sport) {
+      if (sport !== "cricket") return;
+      var r = S.data.cricket;
+      if (S.auto.maxWickets && isNum(r.players))
+        r.maxWickets = Math.max(1, r.players - 1);
+      if (S.auto.maxOversPerBowler && isNum(r.overs))
+        r.maxOversPerBowler = Math.max(1, Math.ceil(r.overs / 5));
+    }
+    function computeAuto() {
+      var r = S.data.cricket;
+      S.auto = {
+        maxWickets: r.maxWickets === r.players - 1,
+        maxOversPerBowler:
+          r.maxOversPerBowler === Math.max(1, Math.ceil(r.overs / 5)),
+      };
+    }
+
+    /* ---------------- validation ---------------- */
+    function validate(sport) {
+      var r = S.data[sport],
+        errs = [];
+      GROUPS[sport].forEach(function (g) {
+        g.items.forEach(function (f) {
+          if (f.showIf && !f.showIf(r)) return;
+          if (f.t !== "num") return;
+          var v = getPath(r, f.k);
+          if (!isNum(v)) errs.push(f.label + " must be a number.");
+          else if (v % 1 !== 0) errs.push(f.label + " must be a whole number.");
+          else if (v < f.min || v > f.max)
+            errs.push(
+              f.label + " must be between " + f.min + " and " + f.max + "."
+            );
+        });
+      });
+      if (errs.length) return errs;
+      if (sport === "cricket") {
+        if (r.maxWickets > r.players - 1)
+          errs.push("Max wickets cannot be more than players minus 1.");
+        if (r.powerplayOvers > r.overs)
+          errs.push(
+            "Powerplay overs cannot be more than the overs per innings."
+          );
+        if (r.minOversForResult > r.overs)
+          errs.push(
+            "Min overs for a result cannot be more than the overs per innings."
+          );
+        if (r.maxOversPerBowler > r.overs)
+          errs.push(
+            "Max overs per bowler cannot be more than the overs per innings."
+          );
+      } else if (sport === "football") {
+        if (r.squadSize < r.playersOnField)
+          errs.push("Squad size must be at least the players on the field.");
+      } else if (sport === "kabaddi") {
+        if (r.squadSize < r.playersOnMat)
+          errs.push("Squad size must be at least the players on the mat.");
+        if (r.bonusMinDefenders > r.playersOnMat)
+          errs.push(
+            "Bonus point defenders cannot be more than the players on the mat."
+          );
+      } else if (sport === "tournament") {
+        if (r.minPlayers > r.maxPlayers)
+          errs.push("Min players cannot be more than max players.");
+      }
+      return errs;
+    }
+
+    /* ---------------- storage ---------------- */
+    function tournamentId() {
+      var h = root && root.getAttribute("data-tournament-id");
+      if (h) return h;
+      var el = document.getElementById("tournamentId");
+      if (el && el.value) return el.value;
+      var m = /\/tournament\/manage\/(\d+)/.exec(location.pathname);
+      return m ? m[1] : "";
+    }
+
+    /* which sport does this tournament use? */
+    function detectSport() {
+      function norm(v) {
+        v = String(v == null ? "" : v).toLowerCase();
+        return (
+          ["cricket", "football", "kabaddi"].filter(function (s) {
+            return v.indexOf(s) !== -1;
+          })[0] || ""
+        );
+      }
+      var found = "";
+
+      // 1) global variable set by the page
+      if (window.TOURNAMENT_SPORT) found = norm(window.TOURNAMENT_SPORT);
+
+      // 2) hidden input: <input type="hidden" id="tournamentSport" value="FOOTBALL">
+      if (!found) {
+        var inp = document.getElementById("tournamentSport");
+        if (inp) found = norm(inp.value || inp.textContent);
+      }
+
+      // 3) any element with data-tournament-sport="..."
+      if (!found) {
+        var el = document.querySelector("[data-tournament-sport]");
+        if (el) found = norm(el.getAttribute("data-tournament-sport"));
+      }
+
+      // 4) meta tag: <meta name="tournament-sport" content="FOOTBALL">
+      if (!found) {
+        var meta = document.querySelector('meta[name="tournament-sport"]');
+        if (meta) found = norm(meta.getAttribute("content"));
+      }
+
+      mrLog("detected tournament sport:", found || "(none, using cricket)");
+      return found;
+    }
+
+    function lsKey(tid, sport) {
+      return "cc_match_rules_" + tid + "_" + sport;
+    }
+    function readLocal(tid, sport) {
+      try {
+        var raw = localStorage.getItem(lsKey(tid, sport));
+        var o = raw ? JSON.parse(raw) : null;
+        return o && o.rules ? o.rules : null;
+      } catch (e) {
+        return null;
+      }
+    }
+    function writeLocal(tid, sport, rules) {
+      try {
+        localStorage.setItem(
+          lsKey(tid, sport),
+          JSON.stringify({ sport: sport, rules: rules, savedAt: Date.now() })
+        );
+        // the scorekeeper already reads this key for cricket
+        if (sport === "cricket")
+          localStorage.setItem(
+            "cc_match_rules_" + tid,
+            JSON.stringify({ sport: "cricket", rules: rules })
+          );
+      } catch (e) {
+        /* storage full or blocked */
+      }
+    }
+    function csrfHeaders() {
+      var o = {},
+        t = document.querySelector('meta[name="_csrf"]'),
+        h = document.querySelector('meta[name="_csrf_header"]');
+      if (t && h) o[h.getAttribute("content")] = t.getAttribute("content");
+      return o;
+    }
+    function apiBase() {
+      return (
+        "/api/organizer/tournament/" + encodeURIComponent(S.tid) + "/rules"
+      );
+    }
+
+    function loadAll() {
+      var fromServer = null;
+      var p = S.tid
+        ? fetch(apiBase(), {
+            headers: { Accept: "application/json" },
+            credentials: "same-origin",
+          })
+            .then(function (r) {
+              if (!r.ok) throw new Error("no rules endpoint");
+              return r.json();
+            })
+            .then(function (d) {
+              fromServer = d || {};
+            })
+            .catch(function () {
+              fromServer = null;
+            })
+        : Promise.resolve();
+      return p.then(function () {
+        S.source = fromServer ? "server" : "browser";
+        S.locked = !!(fromServer && fromServer.locked);
+        mrLog("rules loaded from", S.source);
+        SPORTS.forEach(function (s) {
+          var key = s[0],
+            saved =
+              fromServer && fromServer[key]
+                ? fromServer[key].rules || fromServer[key]
+                : null;
+          if (!saved && !fromServer && S.tid) saved = readLocal(S.tid, key);
+          var data = clone(DEFAULTS[key]);
+          if (saved && typeof saved === "object") {
+            deepMerge(data, saved);
+            S.saved[key] = true;
+          }
+          S.data[key] = data;
+        });
+        computeAuto();
+      });
+    }
+
+    function putServer() {
+      return fetch(apiBase(), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: Object.assign(
+          {
+            "Content-Type": "application/json",
+          },
+          csrfHeaders()
+        ),
+        body: JSON.stringify(buildRequestPayload()),
+      }).then(function (response) {
+        if (!response.ok) {
+          // 409 = a match started while this page was open
+          if (response.status === 409 && S) S.locked = true;
+          return response
+            .json()
+            .then(function (data) {
+              throw new Error(data.message || "Failed to save match rules.");
+            })
+            .catch(function (error) {
+              if (error instanceof SyntaxError) {
+                throw new Error("Failed to save match rules.");
+              }
+              throw error;
+            });
+        }
+
+        return response.json();
+      });
+    }
+
+    function buildRequestPayload() {
+      var sport = S.sport;
+      var rules = S.data[sport];
+      var payload = {};
+
+      // Common tournament rules (optional)
+      var common = S.data.tournament;
+
+      if (common) {
+        payload.tournament = {
+          tournamentType: common.tournamentType,
+          minPlayers: common.minPlayers,
+          maxPlayers: common.maxPlayers,
+          category: common.category,
+          walkoverRule: common.walkoverRule,
+          abandonedRule: common.abandonedRule,
+        };
+      }
+
+      // Cricket
+      if (sport === "cricket") {
+        payload.cricket = {
+          formatPreset: rules.formatPreset,
+
+          oversPerInnings: rules.overs,
+          playersPerTeam: rules.players,
+          maxWickets: rules.maxWickets,
+          ballsPerOver: rules.ballsPerOver,
+          maxOversPerBowler: rules.maxOversPerBowler,
+          powerplayOvers: rules.powerplayOvers,
+
+          wideExtraRuns: rules.wideAddsRun ? 1 : 0,
+          noBallExtraRuns: rules.noBallAddsRun ? 1 : 0,
+
+          freeHitAfterNoBall: rules.freeHitOnNoBall,
+          superOverOnTie: rules.superOver,
+          minimumOversForResult: rules.minOversForResult,
+
+          pointsForWin: rules.points.win,
+          pointsForTie: rules.points.tie,
+          pointsForNoResult: rules.points.noResult,
+          pointsForLoss: rules.points.loss,
+
+          tableTieBreakers: Array.isArray(rules.tieBreakers)
+            ? rules.tieBreakers.join(",")
+            : rules.tieBreakers,
+        };
+      }
+
+      // Football
+      else if (sport === "football") {
+        payload.football = {
+          formatPreset: rules.formatPreset,
+
+          playersOnField: rules.playersOnField,
+          squadSize: rules.squadSize,
+          substitutesAllowed: rules.substitutes,
+
+          numberOfHalves: rules.halves,
+          minutesPerHalf: rules.minutesPerHalf,
+          halfTimeBreakMinutes: rules.halfTimeMinutes,
+
+          drawAllowed: rules.drawAllowed,
+          extraTimeEnabled: rules.extraTime,
+          extraTimeMinutesPerHalf: rules.extraTimeMinutes,
+
+          penaltyShootoutEnabled: rules.penaltyShootout,
+          kicksBeforeSuddenDeath: rules.penaltyKicks,
+
+          offsideEnabled: rules.offside,
+          yellowCardsForSendingOff: rules.yellowsForSuspension,
+
+          pointsForWin: rules.points.win,
+          pointsForDraw: rules.points.draw,
+          pointsForLoss: rules.points.loss,
+
+          tableTieBreakers: Array.isArray(rules.tieBreakers)
+            ? rules.tieBreakers.join(",")
+            : rules.tieBreakers,
+        };
+      }
+
+      // Kabaddi
+      else if (sport === "kabaddi") {
+        payload.kabaddi = {
+          formatPreset: rules.formatPreset,
+
+          playersOnMat: rules.playersOnMat,
+          squadSize: rules.squadSize,
+          substitutesAllowed: rules.substitutes,
+
+          numberOfHalves: rules.halves,
+          minutesPerHalf: rules.minutesPerHalf,
+          halfTimeBreakMinutes: rules.breakMinutes,
+
+          raidTimeLimitSeconds: rules.raidSeconds,
+          doOrDieOnThirdEmptyRaid: rules.doOrDie,
+
+          defendersRequiredForBonus: rules.bonusMinDefenders,
+          superTackleDefenderCount: rules.superTackle
+            ? rules.superTackleMaxDefenders
+            : 0,
+          allOutBonusPoints: rules.allOutBonus,
+
+          timeoutsPerHalf: rules.timeoutsPerHalf,
+          timeoutLengthMinutes: rules.timeoutLengthMinutes,
+
+          tieBreakMethod:
+            rules.tieBreak === "FIVE_RAIDS"
+              ? "FIVE_RAIDS_EACH"
+              : rules.tieBreak,
+
+          pointsStyle: rules.pointsMode,
+
+          simpleWinPoints: rules.pointsSimple.win,
+          simpleTiePoints: rules.pointsSimple.tie,
+          simpleLossPoints: rules.pointsSimple.loss,
+
+          proWinPoints: rules.pointsPro.win,
+          proTiePoints: rules.pointsPro.tie,
+          proCloseLossMaxMargin: 7,
+          proCloseLossPoints: rules.pointsPro.lossWithin7,
+          proBigLossPoints: rules.pointsPro.loss,
+        };
+      }
+
+      return payload;
+    }
+
+    /* ---------------- rendering ---------------- */
+    function fmt(f, v) {
+      if (f.t === "bool") return v ? "Yes" : "No";
+      if (f.t === "sel") {
+        var o = f.opts.filter(function (x) {
+          return String(x[0]) === String(v);
+        })[0];
+        return o ? o[1] : String(v);
+      }
+      if (v === "" || v == null || (typeof v === "number" && !isFinite(v)))
+        return "—";
+      if (f.k === "powerplayOvers" && v === 0) return "None";
+      if (f.k === "raidSeconds" && v === 0) return "Off";
+      return v + (f.unit ? " " + f.unit : "");
+    }
+
+    function fieldHtml(sport, f) {
+      var r = S.data[sport],
+        v = getPath(r, f.k),
+        hidden = f.showIf && !f.showIf(r),
+        ctl = "";
+      if (f.t === "num")
+        ctl =
+          '<div class="mr-numwrap"><input type="number" step="1" data-k="' +
+          esc(f.k) +
+          '" min="' +
+          f.min +
+          '" max="' +
+          f.max +
+          '" value="' +
+          esc(v) +
+          '">' +
+          (f.unit ? "<em>" + esc(f.unit) + "</em>" : "") +
+          "</div>";
+      else if (f.t === "bool")
+        ctl =
+          '<label class="mr-switch"><input type="checkbox" data-k="' +
+          esc(f.k) +
+          '"' +
+          (v ? " checked" : "") +
+          '><span class="mr-track"></span><b>' +
+          (v ? "Yes" : "No") +
+          "</b></label>";
+      else
+        ctl =
+          '<select data-k="' +
+          esc(f.k) +
+          '">' +
+          f.opts
+            .map(function (o) {
+              return (
+                '<option value="' +
+                esc(o[0]) +
+                '"' +
+                (String(o[0]) === String(v) ? " selected" : "") +
+                ">" +
+                esc(o[1]) +
+                "</option>"
+              );
+            })
+            .join("") +
+          "</select>";
+      return (
+        '<div class="mr-field' +
+        (f.t === "bool" ? " bool" : "") +
+        (hidden ? " mr-hide" : "") +
+        '" data-field="' +
+        esc(f.k) +
+        '"><label>' +
+        esc(f.label) +
+        "</label>" +
+        ctl +
+        (f.hint ? "<small>" + esc(f.hint) + "</small>" : "") +
+        "</div>"
+      );
+    }
+
+    function summaryHtml(sport) {
+      var r = S.data[sport],
+        rows = [];
+      GROUPS[sport].forEach(function (g) {
+        g.items.forEach(function (f) {
+          if (f.showIf && !f.showIf(r)) return;
+          rows.push(
+            '<div class="mr-sum-row"><span>' +
+              esc(f.label) +
+              "</span><b>" +
+              esc(fmt(f, getPath(r, f.k))) +
+              "</b></div>"
+          );
+        });
+      });
+      if (r.tieBreakers)
+        rows.push(
+          '<div class="mr-sum-row"><span>Table tie-breakers</span><b>' +
+            esc(
+              r.tieBreakers
+                .map(function (t) {
+                  return TB_LABEL[t] || t;
+                })
+                .join(" → ")
+            ) +
+            "</b></div>"
+        );
+      return rows.join("");
+    }
+
+    function tabsHtml() {
+      return SPORTS.map(function (s) {
+        var key = s[0],
+          status = S.dirty[key]
+            ? '<i class="mr-st unsaved">UNSAVED</i>'
+            : S.saved[key]
+            ? '<i class="mr-st set">✓ SET</i>'
+            : '<i class="mr-st">NOT SET</i>';
+        return (
+          '<button type="button" class="mr-tab' +
+          (S.sport === key ? " active" : "") +
+          '" data-tab="' +
+          key +
+          '">' +
+          s[1] +
+          status +
+          "</button>"
+        );
+      }).join("");
+    }
+
+    function msgHtml() {
+      var m = S.msg;
+      if (!m) return "";
+      if (m.list)
+        return (
+          '<div class="mr-msg err"><b>Fix these first:</b><ul>' +
+          m.list
+            .map(function (e) {
+              return "<li>" + esc(e) + "</li>";
+            })
+            .join("") +
+          "</ul></div>"
+        );
+      return '<div class="mr-msg ' + m.type + '">' + esc(m.text) + "</div>";
+    }
+
+    function statusStripHtml() {
+      var done = SPORTS.filter(function (s) {
+        return S.saved[s[0]];
+      }).length;
+      return (
+        '<div class="mr-strip"><span>' +
+        done +
+        " of " +
+        SPORTS.length +
+        ' sections saved</span><span class="mr-src">' +
+        (S.source === "server"
+          ? "Loaded from server"
+          : "Stored on this browser only") +
+        "</span></div>"
+      );
+    }
+
+    /* ---------------- lock while a match is ongoing ---------------- */
+    var LOCK_MSG = "A match is in progress. Match rules cannot be changed now.";
+
+    function applyLock() {
+      if (!root || !S || !S.locked) return;
+
+      // tabs stay clickable so the rules can still be viewed
+      root
+        .querySelectorAll("[data-k], [data-preset], [data-reset], [data-save]")
+        .forEach(function (el) {
+          el.disabled = true;
+        });
+
+      var box = root.querySelector("#mrMsg");
+      if (box)
+        box.innerHTML = '<div class="mr-msg warn">' + LOCK_MSG + "</div>";
+    }
+
+    function renderAll() {
+      if (!root || !S) return;
+      var sport = S.sport,
+        presets = PRESETS[sport]
+          ? '<div class="mr-presets"><span>Quick presets</span>' +
+            PRESETS[sport]
+              .map(function (p) {
+                return (
+                  '<button type="button" data-preset="' +
+                  p.id +
+                  '">' +
+                  esc(p.label) +
+                  "</button>"
+                );
+              })
+              .join("") +
+            "</div>"
+          : "";
+      var groups = GROUPS[sport]
+        .map(function (g) {
+          return (
+            '<section class="mr-card"><div class="mr-card-title">' +
+            esc(g.title.toUpperCase()) +
+            '</div><div class="mr-grid">' +
+            g.items
+              .map(function (f) {
+                return fieldHtml(sport, f);
+              })
+              .join("") +
+            "</div></section>"
+          );
+        })
+        .join("");
+      var tb = DEFAULTS[sport].tieBreakers
+        ? '<div class="mr-note">Table tie-breakers: <b>' +
+          esc(
+            DEFAULTS[sport].tieBreakers
+              .map(function (t) {
+                return TB_LABEL[t];
+              })
+              .join(" → ")
+          ) +
+          "</b></div>"
+        : "";
+      root.innerHTML =
+        '<div class="mr-page">' +
+        '<div class="mr-kicker"><span class="mr-dots"></span>MATCH FORMAT SETUP</div>' +
+        '<h1 class="mr-title">MATCH RULES</h1>' +
+        '<p class="mr-sub">Set the rules for each sport before creating fixtures. Scorekeepers and results follow exactly what you save here.</p>' +
+        '<div id="mrStrip">' +
+        statusStripHtml() +
+        "</div>" +
+        (S.saved[S.sport] && S.source === "server"
+          ? '<div class="mr-note">✅ Your tournament is ready to go live!</div>'
+          : "") +
+        '<div class="mr-tabs" id="mrTabs">' +
+        tabsHtml() +
+        "</div>" +
+        '<p class="mr-intro">' +
+        esc(INTRO[sport]) +
+        "</p>" +
+        '<div class="mr-layout"><div class="mr-form">' +
+        presets +
+        groups +
+        tb +
+        "</div>" +
+        '<aside class="mr-side"><section class="mr-card sticky"><div class="mr-card-title">RULES SUMMARY</div>' +
+        '<div id="mrSummary">' +
+        summaryHtml(sport) +
+        "</div>" +
+        (TOSS_NOTE[sport]
+          ? '<div class="mr-note">' + esc(TOSS_NOTE[sport]) + "</div>"
+          : "") +
+        '<div id="mrMsg">' +
+        msgHtml() +
+        "</div>" +
+        '<div class="mr-actions"><button type="button" class="mr-ghost" data-reset="1">Reset to defaults</button>' +
+        '<button type="button" class="mr-primary" id="mrSave" data-save="1">Save ' +
+        esc(
+          SPORTS.filter(function (s) {
+            return s[0] === sport;
+          })[0][1].toLowerCase()
+        ) +
+        " rules</button></div>" +
+        "</section></aside></div></div>";
+      applyLock();
+    }
+
+    /* updates only what changed, so typing never loses focus */
+    function refresh() {
+      if (!root || !S) return;
+      var sport = S.sport,
+        r = S.data[sport],
+        map = fieldMap(sport);
+      root.querySelectorAll(".mr-field").forEach(function (div) {
+        var k = div.getAttribute("data-field"),
+          f = map[k];
+        if (!f) return;
+        div.classList.toggle("mr-hide", !!(f.showIf && !f.showIf(r)));
+        var inp = div.querySelector("[data-k]");
+        if (inp && inp !== document.activeElement) {
+          var v = getPath(r, k);
+          if (f.t === "num") inp.value = v === "" || v == null ? "" : v;
+          else if (f.t === "bool") inp.checked = !!v;
+          else inp.value = String(v);
+        }
+        if (f.t === "bool") {
+          var b = div.querySelector(".mr-switch b");
+          if (b) b.textContent = getPath(r, k) ? "Yes" : "No";
+        }
+      });
+      var el;
+      if ((el = root.querySelector("#mrSummary")))
+        el.innerHTML = summaryHtml(sport);
+      if ((el = root.querySelector("#mrTabs"))) el.innerHTML = tabsHtml();
+      if ((el = root.querySelector("#mrStrip")))
+        el.innerHTML = statusStripHtml();
+      if ((el = root.querySelector("#mrMsg"))) el.innerHTML = msgHtml();
+      if ((el = root.querySelector("#mrSave"))) el.disabled = !!S.saving;
+      applyLock();
+    }
+
+    /* ---------------- events ---------------- */
+    function onInput(e) {
+      var el = e.target,
+        k = el.getAttribute && el.getAttribute("data-k");
+      if (!k || !S) return;
+      var sport = S.sport,
+        def = fieldMap(sport)[k];
+      if (!def) return;
+      var v;
+      if (def.t === "num") v = el.value === "" ? "" : Number(el.value);
+      else if (def.t === "bool") v = el.checked;
+      else v = typeof def.opts[0][0] === "number" ? Number(el.value) : el.value;
+      setPath(S.data[sport], k, v);
+      if (
+        sport === "cricket" &&
+        (k === "maxWickets" || k === "maxOversPerBowler")
+      )
+        S.auto[k] = false;
+      S.dirty[sport] = true;
+      S.msg = null;
+      applyAuto(sport);
+      refresh();
+    }
+
+    function onClick(e) {
+      if (!S) return;
+      var t = e.target.closest("[data-tab]");
+      if (t) {
+        S.sport = t.getAttribute("data-tab");
+        S.msg = null;
+        renderAll();
+        return;
+      }
+      var p = e.target.closest("[data-preset]");
+      if (p) {
+        var sport = S.sport,
+          preset = (PRESETS[sport] || []).filter(function (x) {
+            return x.id === p.getAttribute("data-preset");
+          })[0];
+        if (!preset) return;
+        Object.keys(preset.set).forEach(function (k) {
+          S.data[sport][k] = preset.set[k];
+        });
+        if (sport === "cricket") {
+          S.auto = { maxWickets: true, maxOversPerBowler: true };
+          applyAuto("cricket");
+        }
+        S.dirty[sport] = true;
+        S.msg = null;
+        renderAll();
+        return;
+      }
+      if (e.target.closest("[data-reset]")) {
+        if (
+          !window.confirm(
+            "Reset the " +
+              S.sport +
+              " rules on this screen to the defaults? Nothing is saved until you press Save."
+          )
+        )
+          return;
+        S.data[S.sport] = clone(DEFAULTS[S.sport]);
+        if (S.sport === "cricket") computeAuto();
+        S.dirty[S.sport] = true;
+        S.msg = null;
+        renderAll();
+        return;
+      }
+      if (e.target.closest("[data-save]")) save();
+    }
+
+    function save() {
+      if (S.locked) return;
+      var sport = S.sport;
+      var errs = validate(sport);
+
+      if (errs.length) {
+        S.msg = { list: errs };
+        refresh();
+        return;
+      }
+
+      var rules = clone(S.data[sport]);
+
+      mrLog("saving rules for", sport, rules);
+
+      if (!S.tid) {
+        S.msg = {
+          type: "warn",
+          text: "Tournament ID is missing.",
+        };
+        refresh();
+        return;
+      }
+
+      S.saving = true;
+      S.msg = {
+        type: "info",
+        text: "Saving rules...",
+      };
+      refresh();
+
+      var label = SPORTS.filter(function (s) {
+        return s[0] === sport;
+      })[0][1].toLowerCase();
+
+      putServer()
+        .then(function () {
+          if (!S) return;
+
+          // Save locally only after server confirms success
+          writeLocal(S.tid, sport, rules);
+
+          S.saved[sport] = true;
+          S.dirty[sport] = false;
+          S.source = "server";
+
+          // Tell manageTournament.js that setup is done so it can unlock sections
+          window.dispatchEvent(new CustomEvent("matchRulesSaved"));
+
+          S.msg = {
+            type: "ok",
+            text: "Saved " + label + " rules successfully.",
+          };
+        })
+        .catch(function (error) {
+          if (!S) return;
+
+          console.error("Match rules save error:", error);
+
+          var msg = error.message || "Failed to save " + label + " rules.";
+          S.msg = { type: "err", text: msg };
+
+          Swal.fire({
+            icon: "error",
+            title: "Unable to save rules",
+            text: msg,
+            confirmButtonText: "OK",
+            buttonsStyling: false,
+            background: "#0e0f13",
+            color: "#9a9ca5",
+            customClass: {
+              popup: "cc-swal-popup",
+              title: "cc-swal-title",
+              htmlContainer: "cc-swal-text",
+              confirmButton: "cc-swal-confirm",
+            },
+          });
+        })
+        .then(function () {
+          if (!S) return;
+
+          S.saving = false;
+          renderAll();
+          refresh();
+        });
+    }
+    /* ---------------- styles: matched to the Fixtures / Overview sections ---------------- */
+    var CSS =
+      ".mr-page{max-width:1180px;margin:0 auto;padding:8px 4px 48px;color:#f4f4f5;font-family:inherit}" +
+      ".mr-kicker{display:flex;align-items:center;gap:8px;color:#ff9f1a;font-size:12px;font-weight:800;letter-spacing:.14em}" +
+      ".mr-dots{display:inline-block;width:7px;height:7px;border-radius:50%;background:#ff9f1a;margin-right:0}" +
+      ".mr-title{margin:8px 0 6px;font-family:'Barlow Condensed',Inter,sans-serif;font-style:normal;font-weight:800;font-size:40px;line-height:1.1;letter-spacing:.01em;text-transform:uppercase;color:#fff}" +
+      ".mr-sub{margin:0 0 18px;color:#9a9ca5;font-size:15px;max-width:760px}" +
+      ".mr-strip{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;color:#8b8d96;font-size:12px;font-weight:600}" +
+      ".mr-src{color:#6b6d76}" +
+      ".mr-tabs{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:10px}" +
+      ".mr-tab{display:inline-flex;align-items:center;gap:10px;padding:10px 18px;border-radius:12px;border:1px solid #1f2128;background:#0e0f13;color:#9a9ca5;font:inherit;font-size:13px;font-weight:800;letter-spacing:.06em;cursor:pointer}" +
+      ".mr-tab:hover{color:#fff;border-color:#ff9f1a}" +
+      /* ---- SweetAlert theme ---- */
+      ".cc-swal-popup{background:#0e0f13!important;border:1px solid #1c1e25!important;border-radius:18px!important;padding:28px 24px 24px!important;box-shadow:0 20px 60px rgba(0,0,0,.6)!important;font-family:inherit!important}" +
+      ".cc-swal-title{color:#fff!important;font-family:'Barlow Condensed',Inter,sans-serif!important;font-size:28px!important;font-weight:800!important;letter-spacing:.03em!important;text-transform:uppercase!important}" +
+      ".cc-swal-text{color:#9a9ca5!important;font-size:14px!important;line-height:1.5!important}" +
+      ".cc-swal-confirm{min-width:110px;padding:11px 22px!important;border:1px solid #ff9f1a!important;border-radius:12px!important;background:linear-gradient(90deg,#ff9f1a,#ffb340)!important;color:#14100a!important;font:inherit;font-size:13px!important;font-weight:800!important;letter-spacing:.04em;cursor:pointer;box-shadow:none!important}" +
+      ".cc-swal-confirm:hover{filter:brightness(1.08)}" +
+      ".cc-swal-confirm:focus-visible{outline:none;box-shadow:0 0 0 2px rgba(255,159,26,.4)!important}" +
+      ".cc-swal-popup .swal2-icon.swal2-error{border-color:#f87171!important;color:#f87171!important}" +
+      ".cc-swal-popup .swal2-icon.swal2-error [class^=swal2-x-mark-line]{background-color:#f87171!important}" +
+      ".cc-swal-popup .swal2-icon.swal2-success{border-color:#4ade80!important;color:#4ade80!important}" +
+      ".cc-swal-popup .swal2-icon.swal2-success [class^=swal2-success-line]{background-color:#4ade80!important}" +
+      ".cc-swal-popup .swal2-icon.swal2-success .swal2-success-ring{border-color:rgba(74,222,128,.3)!important}" +
+      ".mr-tab.active{background:rgba(255,159,26,.1);border-color:#ff9f1a;color:#ff9f1a}" +
+      ".mr-st{font-style:normal;font-size:10px;font-weight:800;letter-spacing:.08em;padding:2px 8px;border-radius:999px;background:#1a1c22;color:#8b8d96}" +
+      ".mr-st.set{background:rgba(74,222,128,.12);color:#4ade80}" +
+      ".mr-st.unsaved{background:rgba(255,159,26,.14);color:#ff9f1a}" +
+      ".mr-intro{margin:6px 0 16px;color:#8b8d96;font-size:14px}" +
+      ".mr-layout{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:18px;align-items:start}" +
+      ".mr-form{display:flex;flex-direction:column;gap:16px;min-width:0}" +
+      ".mr-card{padding:22px;background:#0e0f13;border:1px solid #1c1e25;border-radius:18px}" +
+      ".mr-card.sticky{position:sticky;top:16px}" +
+      ".mr-card-title{margin-bottom:16px;color:#fff;font-family:'Barlow Condensed',Inter,sans-serif;font-size:22px;font-weight:800;letter-spacing:.03em;text-transform:uppercase}" +
+      ".mr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}" +
+      ".mr-field{display:flex;flex-direction:column;gap:6px;min-width:0}" +
+      ".mr-field>label{color:#d4d4d8;font-size:12px;font-weight:700;letter-spacing:.03em}" +
+      ".mr-field small{color:#6b6d76;font-size:11px;line-height:1.4}" +
+      ".mr-field.bool{flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:10px 12px;border:1px solid #1f2128;border-radius:12px;background:#13141a}" +
+      ".mr-field.bool small{flex-basis:100%}" +
+      ".mr-hide{display:none!important}" +
+      ".mr-numwrap{display:flex;align-items:center;gap:8px}" +
+      ".mr-numwrap em{font-style:normal;color:#8b8d96;font-size:12px;white-space:nowrap}" +
+      ".mr-field input[type=number],.mr-field select{width:100%;min-height:42px;padding:9px 12px;background:#0a0b0e;color:#fff;border:1px solid #23252d;border-radius:12px;font:inherit;font-size:14px;font-weight:700;outline:none}" +
+      ".mr-field input[type=number]:focus,.mr-field select:focus{border-color:#ff9f1a;box-shadow:0 0 0 2px rgba(255,159,26,.16)}" +
+      ".mr-field select option{background:#13141a;color:#fff}" +
+      ".mr-switch{display:inline-flex;align-items:center;gap:10px;cursor:pointer}" +
+      ".mr-switch input{position:absolute;opacity:0;pointer-events:none}" +
+      ".mr-track{position:relative;width:42px;height:24px;border-radius:999px;background:#2a2d36;transition:background .15s}" +
+      ".mr-track::after{content:'';position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .15s}" +
+      ".mr-switch input:checked+.mr-track{background:#ff9f1a}" +
+      ".mr-switch input:checked+.mr-track::after{transform:translateX(18px)}" +
+      ".mr-switch input:focus-visible+.mr-track{box-shadow:0 0 0 2px rgba(255,159,26,.4)}" +
+      ".mr-switch b{min-width:26px;font-size:13px;color:#e4e4e7}" +
+      ".mr-presets{display:flex;flex-wrap:wrap;align-items:center;gap:8px}" +
+      ".mr-presets span{color:#8b8d96;font-size:12px;font-weight:700;margin-right:4px}" +
+      ".mr-presets button{padding:8px 14px;border-radius:999px;border:1px solid #1f2128;background:#0e0f13;color:#e4e4e7;font:inherit;font-size:12px;font-weight:700;cursor:pointer}" +
+      ".mr-presets button:hover{border-color:#ff9f1a;color:#ff9f1a}" +
+      ".mr-note{margin:10px 0 0;color:#8b8d96;font-size:12px;line-height:1.5}" +
+      ".mr-note b{color:#e4e4e7}" +
+      ".mr-sum-row{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid #1a1c22;font-size:13px;color:#8b8d96}" +
+      ".mr-sum-row b{color:#f4f4f5;text-align:right;font-weight:700}" +
+      ".mr-sum-row:last-child{border-bottom:0}" +
+      ".mr-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}" +
+      ".mr-actions button{flex:1;min-width:120px;padding:11px 14px;border-radius:12px;font:inherit;font-size:13px;font-weight:800;cursor:pointer;border:1px solid #23252d}" +
+      ".mr-ghost{background:#13141a;color:#e4e4e7}.mr-ghost:hover{background:#1a1c22}" +
+      ".mr-primary{background:linear-gradient(90deg,#ff9f1a,#ffb340);border-color:#ff9f1a!important;color:#14100a}.mr-primary:hover:not(:disabled){filter:brightness(1.08)}" +
+      ".mr-primary:disabled{opacity:.5;cursor:not-allowed}" +
+      ".mr-msg{margin-top:14px;padding:10px 12px;border-radius:12px;font-size:13px;line-height:1.5}" +
+      ".mr-msg ul{margin:6px 0 0 18px;padding:0}" +
+      ".mr-msg.ok{background:rgba(74,222,128,.1);border:1px solid rgba(74,222,128,.3);color:#4ade80}" +
+      ".mr-msg.warn{background:rgba(255,159,26,.1);border:1px solid rgba(255,159,26,.3);color:#ff9f1a}" +
+      ".mr-msg.err{background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.3);color:#f87171}" +
+      ".mr-msg.info{background:#13141a;border:1px solid #1f2128;color:#8b8d96}" +
+      "@media(max-width:1000px){.mr-layout{grid-template-columns:1fr}.mr-card.sticky{position:static}.mr-title{font-size:32px}}" +
+      "@media(max-width:480px){.mr-grid{grid-template-columns:1fr}}" +
+      ".mr-page button[data-preset]:disabled,.mr-page button[data-reset]:disabled,.mr-page input:disabled,.mr-page select:disabled,.mr-page input:disabled+.mr-track{opacity:.5;cursor:not-allowed}";
+
+    function injectStyles() {
+      if (document.getElementById("cc-match-rules-css")) return;
+      var el = document.createElement("style");
+      el.id = "cc-match-rules-css";
+      el.textContent = CSS;
+      document.head.appendChild(el);
+    }
+
+    /* ---------------- public API ---------------- */
+    window.initMatchRules = function () {
+      if (typeof window.destroyMatchRules === "function")
+        window.destroyMatchRules();
+      var host = document.getElementById("matchRulesRoot");
+      if (!host) return;
+      root = host;
+      injectStyles();
+
+      // NEW: open on the tournament's own sport (falls back to cricket)
+      var first =
+        (host.getAttribute("data-sport") || "").toLowerCase().trim() ||
+        detectSport();
+
+      S = {
+        tid: tournamentId(),
+        sport:
+          ["cricket", "football", "kabaddi"].indexOf(first) !== -1
+            ? first
+            : "cricket",
+        data: {},
+        saved: {},
+        dirty: {},
+        auto: { maxWickets: true, maxOversPerBowler: true },
+        msg: null,
+        saving: false,
+        locked: false,
+        source: "browser",
+      };
+      root.innerHTML =
+        '<div class="mr-page"><p class="mr-sub">Loading match rules…</p></div>';
+      root.addEventListener("input", onInput);
+      root.addEventListener("change", onInput);
+      root.addEventListener("click", onClick);
+      var mine = S;
+      loadAll()
+        .then(function () {
+          if (S !== mine) return;
+          renderAll();
+        })
+        .catch(function (e) {
+          console.error("Match rules failed to load:", e);
+          if (S !== mine) return;
+          SPORTS.forEach(function (s) {
+            S.data[s[0]] = clone(DEFAULTS[s[0]]);
+          });
+          computeAuto();
+          renderAll();
+        });
+    };
+
+    window.destroyMatchRules = function () {
+      if (root) {
+        root.removeEventListener("input", onInput);
+        root.removeEventListener("change", onInput);
+        root.removeEventListener("click", onClick);
+        root.innerHTML = "";
+      }
+      root = null;
+      S = null;
+    };
+
+    /* other pages (fixtures, scorekeeper) can read the saved rules */
+    window.CCMatchRules = {
+      get: function (tid, sport) {
+        return readLocal(tid, sport);
+      },
+    };
+
+    /* mount automatically when the section is loaded into the page */
+    if (document.getElementById("matchRulesRoot")) {
+      setTimeout(function () {
+        if (!S) window.initMatchRules();
+      }, 0);
+    }
+  })();
+
+  /* ===== MATCH RULES [2/2]: the sidebar item ===== */
+  /* =========================================================
+     SIDEBAR ITEM — adds "Match Rules" to the tournament sidebar
+     (between Participants and Fixtures) and opens the Match Rules
+     screen beside it.
+
+     UPDATED: the item now shows in EVERY section of the manage page
+     (Overview, Participants, Fixtures, Live Scoring, ...), not only
+     after Live Scoring -> match is opened. A MutationObserver puts the
+     item back whenever a section switch or re-render removes it.
+     Safe to load more than once: an older copy cleans itself up.
+     ========================================================= */
+  (function () {
+    "use strict";
+
+    var NAV_ID = "ccMatchRulesNav";
+    var OVERLAY_ID = "ccMatchRulesOverlay";
+    var ICON =
+      '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/>' +
+      '<line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/>' +
+      '<line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/>' +
+      '<line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/>' +
+      '<line x1="16" x2="16" y1="18" y2="22"/>';
+    var st = {
+      item: null,
+      list: null,
+      side: null,
+      overlay: null,
+      tokens: [],
+      prev: [],
+      listClickHandler: null,
+      observer: null,
+      timer: null,
+    };
+
+    /* if this file is loaded again (section change), remove the old copy first */
+    if (typeof window.__ccMatchRulesNavCleanup === "function") {
+      try {
+        window.__ccMatchRulesNavCleanup();
+      } catch (e) {
+        /* ignore */
+      }
+    }
+
+    function norm(s) {
+      return (s || "").replace(/\s+/g, " ").trim();
+    }
+
+    /* the sidebar entries are siblings: find "Participants" next to "Fixtures" */
+    function findNav() {
+      var w = document.createTreeWalker(document.body, 4, null),
+        n;
+      while ((n = w.nextNode())) {
+        if (norm(n.nodeValue) !== "Participants") continue;
+        var el = n.parentElement;
+        while (el && el !== document.body) {
+          var p = el.parentElement;
+          if (!p) break;
+          var fx = Array.prototype.filter.call(p.children, function (c) {
+            return (
+              c !== el && c.id !== NAV_ID && norm(c.textContent) === "Fixtures"
+            );
+          })[0];
+          if (fx) return { item: el, fixtures: fx, list: p };
+          el = p;
+        }
+      }
+      return null;
+    }
+
+    function findSidebar(list) {
+      var best = list,
+        el = list;
+      while (el && el !== document.body) {
+        var r = el.getBoundingClientRect();
+        if (r.width >= window.innerWidth * 0.45) break;
+        if (r.width > 0 && r.left <= 2) best = el;
+        el = el.parentElement;
+      }
+      return best;
+    }
+
+    function activeTokens(list) {
+      var kids = Array.prototype.slice.call(list.children),
+        freq = {},
+        out = [];
+      function toks(k) {
+        return String(k.getAttribute("class") || "")
+          .split(/\s+/)
+          .filter(Boolean);
+      }
+      kids.forEach(function (k) {
+        toks(k).forEach(function (t) {
+          freq[t] = (freq[t] || 0) + 1;
+        });
+      });
+      kids.forEach(function (k) {
+        toks(k).forEach(function (t) {
+          if (
+            freq[t] === 1 &&
+            /active|current|selected/i.test(t) &&
+            out.indexOf(t) === -1
+          )
+            out.push(t);
+        });
+      });
+      return out;
+    }
+
+    function buildItem(src) {
+      var c = src.cloneNode(true);
+      [c]
+        .concat(Array.prototype.slice.call(c.querySelectorAll("*")))
+        .forEach(function (e) {
+          Array.prototype.slice.call(e.attributes).forEach(function (a) {
+            if (/^(data-|on|id$|href$|aria-current$)/i.test(a.name))
+              e.removeAttribute(a.name);
+          });
+        });
+      c.id = NAV_ID;
+      c.setAttribute("role", "button");
+      c.setAttribute("tabindex", "0");
+      c.style.cursor = "pointer";
+      var w = document.createTreeWalker(c, 4, null),
+        n;
+      while ((n = w.nextNode())) {
+        if (norm(n.nodeValue) === "Participants") {
+          n.nodeValue = n.nodeValue.replace("Participants", "Match Rules");
+          break;
+        }
+      }
+      var old = c.querySelector("svg, i, img");
+      if (old) {
+        if (old.tagName.toLowerCase() === "svg") old.innerHTML = ICON;
+        else {
+          var svg = document.createElementNS(
+            "http://www.w3.org/2000/svg",
+            "svg"
+          );
+          ["class", "width", "height"].forEach(function (a) {
+            if (old.getAttribute(a)) svg.setAttribute(a, old.getAttribute(a));
+          });
+          if (!svg.getAttribute("width")) {
+            svg.setAttribute("width", "20");
+            svg.setAttribute("height", "20");
+          }
+          svg.setAttribute("viewBox", "0 0 24 24");
+          svg.setAttribute("fill", "none");
+          svg.setAttribute("stroke", "currentColor");
+          svg.setAttribute("stroke-width", "2");
+          svg.setAttribute("stroke-linecap", "round");
+          svg.innerHTML = ICON;
+          old.parentNode.replaceChild(svg, old);
+        }
+      }
+      return c;
+    }
+
+    function markActive(on) {
+      var item = st.item;
+      if (!item || !st.list) return;
+      if (st.tokens.length) {
+        if (on) {
+          st.prev = [];
+          Array.prototype.forEach.call(st.list.children, function (k) {
+            if (
+              k !== item &&
+              st.tokens.some(function (t) {
+                return k.classList.contains(t);
+              })
+            ) {
+              st.prev.push(k);
+              st.tokens.forEach(function (t) {
+                k.classList.remove(t);
+              });
+            }
+          });
+          st.tokens.forEach(function (t) {
+            item.classList.add(t);
+          });
+        } else {
+          st.tokens.forEach(function (t) {
+            item.classList.remove(t);
+          });
+          var someoneActive = Array.prototype.some.call(
+            st.list.children,
+            function (k) {
+              return st.tokens.some(function (t) {
+                return k.classList.contains(t);
+              });
+            }
+          );
+          if (!someoneActive)
+            st.prev.forEach(function (k) {
+              st.tokens.forEach(function (t) {
+                k.classList.add(t);
+              });
+            });
+        }
+      } else {
+        item.style.background = on ? "rgba(255,145,77,.14)" : "";
+        item.style.color = on ? "#ff9f1a" : "";
+      }
+    }
+
+    function place() {
+      if (!st.overlay || !st.side) return;
+      var r = st.side.getBoundingClientRect();
+      st.overlay.style.left = Math.round(r.right) + "px";
+      st.overlay.style.top = Math.max(0, Math.round(r.top)) + "px";
+    }
+
+    function open() {
+      if (st.overlay) return;
+      var bg = getComputedStyle(document.body).backgroundColor;
+      if (!bg || bg === "transparent" || /rgba\(0, 0, 0, 0\)/.test(bg))
+        bg = "#0b0d12";
+      var m = /\/tournament\/manage\/(\d+)/.exec(location.pathname);
+      var ov = document.createElement("div");
+      ov.id = OVERLAY_ID;
+      ov.style.cssText =
+        "position:fixed;z-index:900;right:0;bottom:0;overflow:auto;box-sizing:border-box;padding:28px 50px 60px;background:" +
+        bg +
+        ";";
+      var sportEl = document.querySelector("[data-tournament-sport]");
+      ov.innerHTML =
+        '<div id="matchRulesRoot" class="cc-root" data-tournament-id="' +
+        (m ? m[1] : "") +
+        '" data-sport="' +
+        (sportEl ? sportEl.getAttribute("data-tournament-sport") : "") +
+        '"></div>';
+      document.body.appendChild(ov);
+      st.overlay = ov;
+      mrLog("Match Rules opened");
+      place();
+      markActive(true);
+      window.addEventListener("resize", place);
+      window.initMatchRules();
+    }
+
+    function close() {
+      if (!st.overlay) return;
+      window.removeEventListener("resize", place);
+      window.destroyMatchRules();
+      if (st.overlay.parentNode) st.overlay.parentNode.removeChild(st.overlay);
+      st.overlay = null;
+      mrLog("Match Rules closed");
+      markActive(false);
+    }
+
+    /* put the item into the sidebar; returns true when it is in place */
+    function install() {
+      if (st.item && st.item.isConnected) return true;
+
+      /* the sidebar was re-rendered and our item is gone: forget old refs */
+      if (st.item && !st.item.isConnected) {
+        if (st.overlay) close();
+        if (st.list && st.listClickHandler)
+          st.list.removeEventListener("click", st.listClickHandler, true);
+        st.item = null;
+        st.list = null;
+        st.listClickHandler = null;
+      }
+
+      var stray = document.getElementById(NAV_ID);
+      if (stray && stray.parentNode) stray.parentNode.removeChild(stray);
+
+      var f = findNav();
+      if (!f) return false;
+      st.list = f.list;
+      st.side = findSidebar(f.list);
+      st.tokens = activeTokens(f.list);
+      st.item = buildItem(f.item);
+      f.list.insertBefore(st.item, f.fixtures);
+      mrLog("sidebar item inserted between Participants and Fixtures");
+      st.item.addEventListener("click", function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        open();
+      });
+      st.item.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      });
+      // any other sidebar entry closes Match Rules (runs before that entry's own handler)
+      st.listClickHandler = function (e) {
+        if (st.overlay && st.item && !st.item.contains(e.target)) close();
+      };
+      f.list.addEventListener("click", st.listClickHandler, true);
+      return true;
+    }
+
+    /* cheap check on every page change; the full search runs only when needed */
+    function check() {
+      st.timer = null;
+      if (st.item && st.item.isConnected) return;
+      install();
+    }
+    function schedule() {
+      if (st.timer) return;
+      st.timer = setTimeout(check, 200);
+    }
+
+    function cleanup() {
+      if (st.observer) {
+        st.observer.disconnect();
+        st.observer = null;
+      }
+      if (st.timer) {
+        clearTimeout(st.timer);
+        st.timer = null;
+      }
+      if (st.overlay) close();
+      if (st.list && st.listClickHandler)
+        st.list.removeEventListener("click", st.listClickHandler, true);
+      var el = document.getElementById(NAV_ID);
+      if (el && el.parentNode) el.parentNode.removeChild(el);
+      st.item = null;
+      st.list = null;
+      st.listClickHandler = null;
+    }
+
+    function start() {
+      install();
+      var m = /\/tournament\/manage\/(\d+)/.exec(location.pathname);
+      if (m) {
+        fetch("/api/organizer/tournament/" + m[1] + "/rules", {
+          credentials: "same-origin",
+        })
+          .then(function (r) {
+            return r.ok ? r.json() : null;
+          })
+          .then(function (d) {
+            if (d && !d.cricket && !d.football && !d.kabaddi) open();
+          });
+      }
+      /* keep the item alive across section switches and sidebar re-renders */
+      if (window.MutationObserver && !st.observer) {
+        st.observer = new MutationObserver(function () {
+          if (st.item && st.item.isConnected) return;
+          schedule();
+        });
+        st.observer.observe(document.body, { childList: true, subtree: true });
+      }
+      window.addEventListener("popstate", schedule);
+      window.addEventListener("hashchange", schedule);
+    }
+
+    window.__ccMatchRulesNavCleanup = function () {
+      window.removeEventListener("popstate", schedule);
+      window.removeEventListener("hashchange", schedule);
+      cleanup();
+    };
+
+    window.openMatchRules = open;
+    if (document.readyState === "loading")
+      document.addEventListener("DOMContentLoaded", start);
+    else start();
+  })();
+
+  /* #########################################################################
+     ### MATCH RULES — END                                                 ###
+     ######################################################################### */
+
   /* ---------------- Public API ---------------- */
   window.initScorekeeper = function () {
     if (typeof window.destroyScorekeeper === "function") {
@@ -3694,6 +6262,145 @@
       matchId,
       function (updatedState) {
         console.log("New score state:", updatedState);
+
+        if (!state || !state.cricket || !root) {
+          return;
+        }
+
+        var c = state.cricket;
+        var d = updatedState;
+
+        if (
+          (d.inningsNumber || 1) !== c.innings ||
+          (d.matchStatus === "COMPLETED") !== (state.status === "completed")
+        ) {
+          loadRealMatch().then(render);
+          return;
+        }
+
+        // Store the latest active ball event ID for Undo
+        c.latestEventId = d.latestEventId || null;
+
+        c.battingTeamKey =
+          d.battingTeam === c.teamA.name
+            ? "A"
+            : d.battingTeam === c.teamB.name
+            ? "B"
+            : c.battingTeamKey;
+
+        // Update score for the actual batting team
+        if (c.battingTeamKey === "A") {
+          c.teamA.score = d.totalRuns != null ? d.totalRuns : 0;
+          c.teamA.wickets = d.wickets != null ? d.wickets : 0;
+          c.teamA.overs = (d.overs || 0) + "." + (d.balls || 0);
+        } else if (c.battingTeamKey === "B") {
+          c.teamB.score = d.totalRuns != null ? d.totalRuns : 0;
+          c.teamB.wickets = d.wickets != null ? d.wickets : 0;
+          c.teamB.overs = (d.overs || 0) + "." + (d.balls || 0);
+        }
+
+        // Update total legal balls
+        c.legalBalls = (d.overs || 0) * 6 + (d.balls || 0);
+
+        // Update target and innings
+        c.target = d.target || 0;
+        c.innings = d.inningsNumber || 1;
+
+        // Update striker
+        if (d.currentStriker) {
+          c.striker = {
+            id: d.currentStriker.playerId,
+            name: d.currentStriker.playerName,
+            runs: d.currentStriker.runs || 0,
+            balls: d.currentStriker.ballsFaced || 0,
+          };
+        } else {
+          c.striker = null;
+        }
+
+        // Update non-striker
+        if (d.currentNonStriker) {
+          c.nonStriker = {
+            id: d.currentNonStriker.playerId,
+            name: d.currentNonStriker.playerName,
+            runs: d.currentNonStriker.runs || 0,
+            balls: d.currentNonStriker.ballsFaced || 0,
+          };
+        } else {
+          c.nonStriker = null;
+        }
+
+        // Update bowler
+        if (d.currentBowler) {
+          c.bowler = {
+            id: d.currentBowler.playerId,
+            name: d.currentBowler.playerName,
+            balls:
+              (d.currentBowler.overs || 0) * 6 + (d.currentBowler.balls || 0),
+            runs: d.currentBowler.runsConceded || 0,
+            wickets: d.currentBowler.wickets || 0,
+          };
+        } else {
+          c.bowler = null;
+        }
+
+        // Update extras
+        c.extras = {
+          wide: d.wides || 0,
+          noBall: d.noBalls || 0,
+          bye: d.byes || 0,
+          legBye: d.legByes || 0,
+        };
+
+        // Update recent deliveries
+        c.currentOverBalls = (d.recentBalls || []).map(function (ball) {
+          return {
+            label: ball,
+            type: "run",
+          };
+        });
+
+        // Check whether an incoming batter is required
+        // Check whether an incoming batter is required
+        var needsIncomingBatter =
+          d.matchStatus === "LIVE" &&
+          (!d.currentStriker || !d.currentNonStriker);
+
+        c.awaitingBatter = needsIncomingBatter;
+
+        c.awaitingSlot = !d.currentStriker
+          ? "striker"
+          : !d.currentNonStriker
+          ? "non-striker"
+          : null;
+
+        // Check whether the next bowler is required
+        var needsNextBowler =
+          d.matchStatus === "LIVE" &&
+          !needsIncomingBatter &&
+          d.awaitingNextBowler === true;
+
+        c.awaitingBowler = needsNextBowler;
+
+        // Match remains active while waiting for a player selection
+        state.matchState = d;
+
+        state.started = d.matchStatus === "LIVE";
+
+        // Open the required selection popup
+        if (needsIncomingBatter) {
+          if (!window.__ccIncomingBatterPopupOpen) {
+            window.__ccIncomingBatterPopupOpen = true;
+            openSquads("cricket");
+          }
+        } else if (needsNextBowler) {
+          if (!state.picker || state.picker.kind !== "bowler") {
+            state.picker = bowlerPicker();
+          }
+        }
+
+        // Refresh the scoreboard
+        render();
       },
       {
         scorerSessionToken: scorerToken,

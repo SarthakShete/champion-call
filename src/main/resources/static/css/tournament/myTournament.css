@@ -483,11 +483,8 @@ img {
 
 .my-tournament-list {
   width: 100%;
-
   margin-top: 60px;
-
   clear: both;
-
   display: block;
 }
 
@@ -627,15 +624,10 @@ img {
 
 .tournament-card {
   background: var(--bg-card);
-
   border: 1px solid var(--border-color);
-
   border-radius: 16px;
-
   overflow: hidden;
-
   transition: all 0.3s ease;
-
   max-width: 400px !important;
   display: flex !important;
   flex-direction: column !important;
@@ -643,9 +635,7 @@ img {
 
 .tournament-card:hover {
   transform: translateY(-6px);
-
   border-color: var(--primary-orange);
-
   box-shadow: 0 15px 35px rgba(255, 145, 77, 0.15);
 }
 
@@ -695,6 +685,7 @@ img {
   padding: 7px 14px;
   border-radius: 25px;
   background: rgba(255, 255, 255, 0.08);
+  -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
   color: var(--text-light);
   font-size: 12px;
@@ -731,19 +722,25 @@ img {
 
 /*==========================================================
                     CARD BODY
+   The body fills the whole card so the action buttons can be
+   pushed to the bottom (see ".action-buttons" below). This is
+   what removes the extra empty space under shorter cards.
 ==========================================================*/
 
 .tournament-body {
   padding: 18px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
 }
 
+/* Reserve two lines so every card's content lines up across a row */
 .tournament-title {
   font-size: 30px;
-
   font-weight: 700;
-
+  line-height: 1.25;
+  min-height: 2.5em;
   margin-bottom: 16px;
-
   color: var(--text-light);
 }
 
@@ -753,29 +750,21 @@ img {
 
 .tournament-meta {
   display: flex;
-
   flex-direction: column;
-
   gap: 10px;
-
   margin-bottom: 18px;
 }
 
 .meta-item {
   display: flex;
-
   align-items: center;
-
   gap: 10px;
-
   font-size: 14px;
-
   color: var(--text-muted);
 }
 
 .meta-item i {
   color: var(--primary-orange);
-
   width: 18px;
 }
 
@@ -789,33 +778,23 @@ img {
 
 .progress-header {
   display: flex;
-
   justify-content: space-between;
-
   font-size: 13px;
-
   margin-bottom: 8px;
-
   color: var(--text-muted);
 }
 
 .progress-bar {
   width: 100%;
-
   height: 7px;
-
   background: #24242b;
-
   border-radius: 20px;
-
   overflow: hidden;
 }
 
 .progress-fill {
   height: 100%;
-
   border-radius: 20px;
-
   background: linear-gradient(90deg, var(--primary-orange), #ff6a00);
 }
 
@@ -825,29 +804,21 @@ img {
 
 .revenue-row {
   display: flex;
-
   justify-content: space-between;
-
   align-items: center;
-
   margin: 18px 0;
-
   padding: 14px 16px;
-
   background: var(--bg-input);
-
   border-radius: 12px;
 }
 
 .revenue-row span {
   color: var(--text-muted);
-
   font-size: 14px;
 }
 
 .revenue-row strong {
   color: #22c55e;
-
   font-size: 18px;
 }
 
@@ -857,23 +828,14 @@ img {
 
 .attention-box {
   display: flex;
-
   align-items: center;
-
   gap: 10px;
-
   padding: 12px 14px;
-
   margin-bottom: 16px;
-
   border-radius: 12px;
-
   background: rgba(239, 68, 68, 0.08);
-
   border: 1px solid rgba(239, 68, 68, 0.25);
-
   color: #fca5a5;
-
   font-size: 13px;
 }
 
@@ -887,15 +849,10 @@ img {
 
 .last-updated {
   display: flex;
-
   align-items: center;
-
   gap: 8px;
-
   color: var(--text-muted);
-
   font-size: 12px;
-
   margin-bottom: 16px;
 }
 
@@ -909,11 +866,8 @@ img {
 
 .quick-badges {
   display: flex;
-
   flex-wrap: wrap;
-
   gap: 8px;
-
   margin-bottom: 18px;
 }
 
@@ -969,90 +923,87 @@ img {
 
 .badge.warning {
   background: rgba(255, 145, 77, 0.15);
-
   color: var(--primary-orange);
 }
 
 /*==========================================================
-                    BUTTONS
+                    CARD BUTTONS
+   One shared box model for View Details, Manage Tournament
+   and Complete Process: same height, text centred both ways,
+   and anchors (<a>) behave exactly like <button>s.
 ==========================================================*/
 
+/* Action row sits at the bottom of every card */
 .action-buttons {
   display: flex;
-
   gap: 10px;
+  margin-top: auto;
+  padding-top: 16px;
 }
 
+.btn-secondary,
+.btn-primary,
+.btn-complete {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 46px;
+  padding: 0 18px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: 0.3s;
+}
+
+/* View Details */
 .btn-secondary {
   flex: 1;
-
-  height: 42px;
-
-  border-radius: 10px;
-
   border: 1px solid var(--border-color);
-
   background: transparent;
-
   color: var(--text-light);
-
-  cursor: pointer;
-
-  transition: 0.3s;
 }
 
 .btn-secondary:hover {
   border-color: var(--primary-orange);
-
   color: var(--primary-orange);
 }
-.btn-complete {
-  width: 100%; /* Forces the button to fill the parent container */
-  display: block; /* Ensures it behaves like a block-level element */
-  height: 42px;
-  border-radius: 10px;
+
+/* Manage Tournament */
+.btn-primary {
+  flex: 1;
   border: none;
   background: var(--primary-orange);
-  color: white;
-  cursor: pointer;
-  transition: 0.3s;
-  text-align: center; /* Centers the text */
-  padding: 10px 0; /* Adjust padding as needed */
+  color: #fff;
 }
+
+.btn-primary:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 25px rgba(255, 145, 77, 0.35);
+}
+
+/* Complete Process (full width) */
+.btn-complete {
+  width: 100%;
+  border: none;
+  background: var(--primary-orange);
+  color: #fff;
+}
+
+/* (was ".btn-btn-complete:hover", a typo that never matched) */
+.btn-complete:hover {
+  filter: brightness(1.1);
+}
+
 .custom-logo {
   height: 40px !important;
   width: auto !important;
   max-width: 100%;
   object-fit: contain;
   border-radius: 6px;
-}
-.btn-btn-complete:hover {
-  filter: brightness(1.1); /* Adds a nice hover effect */
-}
-.btn-primary {
-  flex: 1;
-
-  height: 46px;
-
-  border: none;
-
-  border-radius: 10px;
-
-  background: var(--primary-orange);
-
-  color: #fff;
-
-  font-weight: 600;
-
-  cursor: pointer;
-
-  transition: 0.3s;
-}
-
-.btn-primary:hover {
-  transform: translateY(-2px);
-
-  box-shadow: 0 10px 25px rgba(255, 145, 77, 0.35);
 }
 
 /*==========================================================
@@ -1083,18 +1034,23 @@ img {
 }
 
 /*==========================================================
-                    BUTTONS
+            ALTERNATE ACTION ROW (.actions)
+   Same bottom alignment as .action-buttons, in case your
+   fragment uses this wrapper instead.
 ==========================================================*/
 
 .actions {
   display: flex;
   gap: 10px;
-  margin-top: 15px;
+  margin-top: auto;
+  padding-top: 16px;
 }
 
 .btn-view,
 .btn-edit {
-  display: inline-block; /* Makes the <a> tag behave like a button */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   text-decoration: none;
   border: none;
   outline: none;
@@ -1117,7 +1073,6 @@ img {
 
 .btn-view:hover {
   background: #1d4ed8;
-
   transform: translateY(-2px);
 }
 
@@ -1130,7 +1085,6 @@ img {
 .btn-edit:hover {
   background: #ff914d;
   color: #111;
-
   transform: translateY(-2px);
 }
 /* Dashboard Pagination Styling */

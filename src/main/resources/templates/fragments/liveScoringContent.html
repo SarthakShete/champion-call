@@ -391,10 +391,11 @@
               </div>
               <div class="match-list" id="completedMatchList">
                 <div
-                  class="match-card"
+                  class="match-card completed-match-card"
+                  data-action="view-scorecard"
                   th:each="match : ${matchesManage}"
                   th:if="${match.status.name() == 'COMPLETED'}"
-                  th:attr="data-match-id=${match.id}"
+                  th:attr="data-match-id=${match.id}, data-id=${match.id}"
                 >
                   <div class="match-card-top">
                     <span class="match-number" th:text="'Match #' + ${match.id}"

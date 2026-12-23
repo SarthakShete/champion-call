@@ -1191,9 +1191,19 @@ document.addEventListener("click", (e) => {
   if (!trigger || trigger.disabled) return;
 
   const action = trigger.dataset.action;
+
+  // Handle only match-card actions
+  const matchActions = [
+    "manage-scoring",
+    "assign-scorer",
+    "manage-scorer",
+    "view-details",
+  ];
+
+  if (!matchActions.includes(action)) return;
+
   const id = parseInt(trigger.dataset.id ?? trigger.dataset.matchId, 10);
 
-  // CHANGED (3): stop NaN at the source and log which button has a bad data-id
   if (Number.isNaN(id)) {
     console.error(
       `Button with data-action="${action}" has missing/invalid data-id:`,
@@ -1206,12 +1216,15 @@ document.addEventListener("click", (e) => {
     case "manage-scoring":
       handleManageScoring(id);
       break;
+
     case "assign-scorer":
       openAssignScorerModal(id);
       break;
+
     case "manage-scorer":
       openManageScorerModal(id);
       break;
+
     case "view-details":
       openMatchDetails(id);
       break;

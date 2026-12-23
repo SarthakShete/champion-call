@@ -34,7 +34,7 @@ import com.champions_Call.service.PlayerService;
 import com.champions_Call.service.SecurityUtils;
 import com.champions_Call.service.TeamRegistrationService;
 import com.champions_Call.service.TeamRosterService;
-import com.champions_Call.service.TournamentService;
+import com.champions_Call.service.Tournament.TournamentService;
 
 @Controller
 @RequestMapping("/api/player")

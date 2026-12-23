@@ -10,7 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.champions_Call.model.Tournament.Tournament;
 import com.champions_Call.model.Tournament.TournamentStatus;
-import com.champions_Call.repository.TournamentRepository;
+import com.champions_Call.repository.Tournament.TournamentRepository;
 
 @Service
 public class TournamentStatusScheduler {

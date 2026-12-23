@@ -9,22 +9,63 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   let currentSelectedTeamId = null;
 
+  // ============================================================
+  // TAB NAVIGATION (sidebar links drive the .tab-panel sections)
+  // ============================================================
   try {
-    // CHANGED: the .tab buttons (Overview / Participants / Brackets /
-    // Settings) were removed from the HTML. Tab switching is now driven
-    // entirely by the sidebar links (.sidebar-link[data-tab]) instead.
     const panels = document.querySelectorAll(".tab-panel");
     const sidebarLinks = document.querySelectorAll(".sidebar-link[data-tab]");
     const appBody = document.body;
 
+    const tournamentData = document.getElementById("tournamentSportData");
+
+    // let (not const) so it can flip to true after Match Rules are saved
+    let setupComplete = tournamentData?.dataset.setupComplete === "true";
+    window.isSetupComplete = () => setupComplete;
+
+    // Mount the Match Rules screen once. initMatchRules() lives in the
+    // scorekeeper / match-rules script and may load after this file.
+    function mountMatchRules() {
+      const host = document.getElementById("matchRulesRoot");
+      if (!host || host.querySelector(".mr-page")) return;
+      if (typeof window.initMatchRules === "function") {
+        window.initMatchRules();
+      }
+    }
+
     function switchTab(tabName) {
+      console.log("switching tabbbb..");
+      console.log("switchTab:", tabName, "setupComplete:", setupComplete);
+      // Block navigation until Match Rules are completed
+      if (!setupComplete && tabName !== "match-rules") {
+        Swal.fire({
+          icon: "warning",
+          title: "Setup Incomplete",
+          text: "Please complete the Match Rules setup first.",
+          confirmButtonText: "OK",
+          confirmButtonColor: "#ff6b00",
+          background: "#1a1a1a",
+          color: "#fff",
+        }).then(function () {
+          if (typeof window.openMatchRules === "function") {
+            window.openMatchRules();
+          } else {
+            console.error(
+              "openMatchRules not found. Is Managing_Scoring.js loaded?"
+            );
+          }
+          switchTab("match-rules");
+        });
+        return;
+      }
+
       panels.forEach((p) => p.classList.remove("active"));
 
       let target = document.getElementById("tab-" + tabName);
 
       if (!target) {
-        tabName = "overview";
-        target = document.getElementById("tab-overview");
+        tabName = setupComplete ? "overview" : "match-rules";
+        target = document.getElementById("tab-" + tabName);
       }
 
       if (target) target.classList.add("active");
@@ -32,6 +73,7 @@ document.addEventListener("DOMContentLoaded", () => {
       document
         .querySelectorAll(".sidebar-link")
         .forEach((l) => l.classList.remove("active"));
+
       const matchingSidebarLink = document.querySelector(
         `.sidebar-link[data-tab="${tabName}"]`
       );
@@ -43,12 +85,16 @@ document.addEventListener("DOMContentLoaded", () => {
         appBody.classList.remove("hide-top-section");
       }
 
+      // Match Rules mounts once and keeps unsaved edits when you switch away
+      if (tabName === "match-rules") {
+        mountMatchRules();
+      }
+
       localStorage.setItem("manageTournamentActiveTab", tabName);
       localStorage.setItem("manageTournamentActiveTabTimestamp", Date.now());
     }
 
-    // Expose for other try/catch blocks further down (e.g. after a
-    // successful manual-fixtures save) without re-declaring it.
+    // Exposed for other blocks / functions further down
     window.switchTab = switchTab;
 
     const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
@@ -57,39 +103,76 @@ document.addEventListener("DOMContentLoaded", () => {
     const savedTimestamp = localStorage.getItem(
       "manageTournamentActiveTabTimestamp"
     );
-    // CHANGED: valid tab names now come from the sidebar links (data-tab),
-    // since the old .tab button list no longer exists.
+
+    // Valid tabs come from the sidebar links. Live Scoring is excluded
+    // because its panel is empty until its HTML is fetched.
     const validTabNames = Array.from(sidebarLinks).map((l) => l.dataset.tab);
 
     const isRecent =
       savedTimestamp &&
       Date.now() - Number(savedTimestamp) < SESSION_TIMEOUT_MS;
 
-    if (savedTab && validTabNames.includes(savedTab) && isRecent) {
-      switchTab(savedTab);
+    // If setup is incomplete, ALWAYS open Match Rules.
+    if (!setupComplete) {
+      switchTab("match-rules");
+    } else if (savedTab && validTabNames.includes(savedTab) && isRecent) {
+      if (savedTab === "live-scoring") {
+        openLiveScoring().then((ok) => {
+          if (!ok) switchTab("overview");
+        });
+      } else {
+        switchTab(savedTab);
+      }
     } else {
       switchTab("overview");
     }
 
-    // CHANGED: sidebar links now call switchTab() directly instead of
-    // trying to click a (now nonexistent) .tab button.
+    // Sidebar clicks
     sidebarLinks.forEach((link) => {
       link.addEventListener("click", (e) => {
+        // Live Scoring has its own loader (loadLiveScoring) on the link
+        if (link.dataset.tab === "live-scoring") return;
         e.preventDefault();
         switchTab(link.dataset.tab);
       });
     });
+
+    // If the Match Rules script finished loading after the first mount attempt
+    window.addEventListener("load", () => {
+      if (!setupComplete && window.openMatchRules) {
+        window.openMatchRules();
+        switchTab("match-rules");
+        return;
+      }
+      const active = document.querySelector(".tab-panel.active");
+      if (active && active.id === "tab-match-rules") mountMatchRules();
+    });
+
+    // The Match Rules screen dispatches this after a successful save:
+    //   window.dispatchEvent(new CustomEvent("matchRulesSaved"));
+    window.addEventListener("matchRulesSaved", () => {
+      if (setupComplete) return;
+      setupComplete = true;
+      Swal.fire({
+        icon: "success",
+        title: "Setup Complete",
+        text: "Match Rules saved. All sections are now unlocked.",
+        confirmButtonText: "OK",
+        confirmButtonColor: "#2ecc71",
+        background: "#0e0f13",
+        color: "#fff",
+      });
+    });
   } catch (err) {
-    // Even if tab init itself hits an unexpected error, log it loudly
-    // instead of silently leaving the page stuck — check the console
-    // for this message if the sidebar/panel mismatch ever comes back.
+    // If tab init hits an unexpected error, log it loudly instead of
+    // silently leaving the page stuck.
     console.error("Tab switching failed to initialize:", err);
   }
 
   // ============================================================
   // EVERYTHING BELOW THIS POINT is wrapped in its own try/catch so
   // that a bug here (missing element, bad selector, etc.) can never
-  // again take down tab switching above it.
+  // take down tab switching above it.
   // ============================================================
   try {
     (function injectChampionCallLogo() {
@@ -125,6 +208,42 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     })();
 
+    // ===== Publish Tournament button (injected into Quick Actions card) =====
+    (function injectPublishButton() {
+      if (document.getElementById("publishTournamentBtn")) return;
+
+      // find the "Quick Actions" heading
+      const heading = Array.from(document.querySelectorAll("*")).find(
+        (el) =>
+          el.children.length === 0 &&
+          el.textContent.trim().toLowerCase() === "quick actions"
+      );
+      if (!heading) return;
+
+      const card = heading.parentElement;
+      if (!card) return;
+
+      // styles
+      if (!document.getElementById("publishTournamentCss")) {
+        const style = document.createElement("style");
+        style.id = "publishTournamentCss";
+        style.textContent = `
+          .publish-tournament-btn{width:100%;margin-top:16px;padding:18px;border:none;border-radius:12px;background:linear-gradient(135deg,#2ecc71,#27ae60);color:#fff;font:inherit;font-size:16px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;transition:transform .15s ease,box-shadow .15s ease}
+          .publish-tournament-btn:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(46,204,113,.3)}
+          .publish-tournament-btn:disabled{opacity:.6;cursor:not-allowed;transform:none}
+        `;
+        document.head.appendChild(style);
+      }
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.id = "publishTournamentBtn";
+      btn.className = "publish-tournament-btn";
+      btn.innerHTML = '<i class="fa-solid fa-rocket"></i> Publish Tournament';
+      btn.addEventListener("click", publishTournament);
+
+      card.appendChild(btn); // goes at the bottom of the Quick Actions card
+    })();
     const settingsForm = document.getElementById("settings-form");
     if (settingsForm) {
       settingsForm.addEventListener("submit", (e) => {
@@ -234,14 +353,14 @@ document.addEventListener("DOMContentLoaded", () => {
           const dateTimeInput = row.querySelector(".builder-input");
           const dateTimeValue = dateTimeInput ? dateTimeInput.value : "";
 
-          // Automatically split datetime-local into date and time
+          // Split datetime-local into date and time
           let matchDate = null;
           let matchTime = null;
 
           if (dateTimeValue && dateTimeValue.includes("T")) {
             const parts = dateTimeValue.split("T");
-            matchDate = parts[0]; // Extracts "2026-08-20"
-            matchTime = parts[1]; // Extracts "18:00"
+            matchDate = parts[0]; // "2026-08-20"
+            matchTime = parts[1]; // "18:00"
           } else {
             matchDate = dateTimeValue;
           }
@@ -276,9 +395,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
           payload.push({
             roundNumber: round,
-            matchDate: matchDate, // Uses your extracted variable
-            matchTime: matchTime, // Uses your extracted variable
-            venueLocation: venue, // Uses your extracted variable
+            matchDate: matchDate,
+            matchTime: matchTime,
+            venueLocation: venue,
             teamAId: teamAId,
             teamBId: teamBId,
             status: "SCHEDULED",
@@ -759,32 +878,31 @@ document.addEventListener("DOMContentLoaded", () => {
 
     applyTableFilters();
   } catch (err) {
-    // Logged so the rest of the app (drawers, filters, buttons) failing
-    // never again silently masks the fact that tab switching above it
-    // is a separate, independent block that keeps working regardless.
     console.error("Page setup encountered an error:", err);
   }
 });
 
+// Single definition (the file used to define this twice and the second,
+// weaker one silently won). Works for /manage/{id}, /tournaments/{id},
+// trailing slashes and query strings.
 function getTournamentId() {
   const inputField = document.getElementById("tournamentId");
   if (inputField && inputField.value) return inputField.value;
 
-  const pathSegments = window.location.pathname.split("/");
-  const index = pathSegments.indexOf("tournaments");
-  if (index !== -1 && pathSegments[index + 1]) {
-    return pathSegments[index + 1];
-  }
+  const numericSegments = window.location.pathname
+    .split("/")
+    .filter((s) => /^\d+$/.test(s));
+  if (numericSegments.length)
+    return numericSegments[numericSegments.length - 1];
+
   console.error("Tournament ID could not be found!");
   return null;
 }
 
 function openChoiceModal() {
-  // CHANGED: this used to offer a two-way choice (Automatic Generation vs
-  // Manual Creation). Manual Creation now has its own dedicated button
-  // (#manual-creation-btn -> showManualBuilder()), so this modal is just
-  // a plain Cancel/OK confirmation that goes straight into automatic
-  // fixture generation.
+  // Manual Creation has its own button (#manual-creation-btn ->
+  // showManualBuilder()), so this is a plain Cancel/OK confirmation that
+  // goes straight into automatic fixture generation.
   Swal.fire({
     title: "⚠️ Generate Fixtures?",
     text: "This will securely shuffle the approved teams and build your match schedules automatically.",
@@ -802,6 +920,62 @@ function openChoiceModal() {
     }
   });
 }
+function publishTournament() {
+  Swal.fire({
+    title: "Publish Tournament?",
+    text: "Your tournament will go live and become visible to everyone.",
+    icon: "question",
+    showCancelButton: true,
+    confirmButtonText: "OK",
+    cancelButtonText: "Cancel",
+    confirmButtonColor: "#2ecc71",
+    cancelButtonColor: "#27272a",
+    background: "#18181c",
+    color: "#fff",
+  }).then(async (result) => {
+    if (!result.isConfirmed) return;
+
+    const tournamentId = getTournamentId();
+    if (!tournamentId) return;
+
+    const btn = document.getElementById("publishTournamentBtn");
+    if (btn) btn.disabled = true;
+
+    try {
+      const response = await fetch(
+        `/api/organizer/tournament/${tournamentId}/go-live`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+        }
+      );
+
+      if (!response.ok) {
+        const errorMsg = await response.text();
+        throw new Error(errorMsg || "Failed to publish tournament.");
+      }
+
+      Swal.fire({
+        title: "🎉 Tournament is Live!",
+        text: "Your tournament has been published.",
+        icon: "success",
+        confirmButtonColor: "#2ecc71",
+        background: "#0e0f13",
+        color: "#fff",
+      }).then(() => window.location.reload());
+    } catch (error) {
+      if (btn) btn.disabled = false;
+      Swal.fire({
+        title: "Error!",
+        text: error.message,
+        icon: "error",
+        confirmButtonColor: "#ff6b00",
+        background: "#1a1a1a",
+        color: "#fff",
+      });
+    }
+  });
+}
 
 async function executeAutomaticGeneration() {
   const tournamentId = getTournamentId();
@@ -811,7 +985,7 @@ async function executeAutomaticGeneration() {
       text: "Tournament ID is missing.",
       icon: "error",
       confirmButtonColor: "#ff6b00",
-      background: "#1a1a1a",
+      background: "#0e0f13",
       color: "#fff",
     });
     return;
@@ -841,7 +1015,7 @@ async function executeAutomaticGeneration() {
       text: "Fixtures generated successfully!",
       icon: "success",
       confirmButtonColor: "#2ecc71",
-      background: "#1a1a1a",
+      background: "#0e0f13",
       color: "#fff",
       confirmButtonText: "OK",
     }).then(() => {
@@ -854,7 +1028,7 @@ async function executeAutomaticGeneration() {
       text: error.message,
       icon: "error",
       confirmButtonColor: "#ff6b00",
-      background: "#1a1a1a",
+      background: "#0e0f13",
       color: "#fff",
     });
   }
@@ -1019,6 +1193,7 @@ function clearDropZone(btn) {
 
 function returnTeamToPool(id, name, logo) {
   const pool = document.getElementById("approvedTeamsPool");
+  if (!pool) return;
   const emptyMsg = pool.querySelector(".empty-pool-msg");
   if (emptyMsg) emptyMsg.remove();
 
@@ -1038,6 +1213,7 @@ function returnTeamToPool(id, name, logo) {
 
 function checkEmptyPool() {
   const pool = document.getElementById("approvedTeamsPool");
+  if (!pool) return;
   if (pool.querySelectorAll(".approved-team-chip").length === 0) {
     if (!pool.querySelector(".empty-pool-msg")) {
       pool.innerHTML =
@@ -1094,17 +1270,23 @@ function addNewMatchRow() {
         `;
   wrapper.appendChild(newRow);
 }
+
+// ============================================================
+// SCHEDULE TAB
+// ============================================================
 let currentDate = new Date(2026, 7, 15);
 
 function updateDateDisplay() {
+  const el = document.getElementById("dateDay");
+  if (!el) return;
+
   const options = {
     weekday: "long",
     month: "long",
     day: "numeric",
   };
 
-  document.getElementById("dateDay").textContent =
-    currentDate.toLocaleDateString("en-US", options);
+  el.textContent = currentDate.toLocaleDateString("en-US", options);
 }
 
 function changeDate(days) {
@@ -1177,24 +1359,15 @@ function filterVenue(venue) {
 }
 
 /* =========================
-       EDIT MODAL
+       LEGACY QUICK-EDIT MODAL (#modal)
+       closeModal() was commented out but still called by
+       saveSchedule(), the outside-click handler and the Escape key.
     ========================= */
 
-function openEditModal(match, teamA, teamB, time, venue) {
-  document.getElementById("modalTeams").textContent = teamA + " vs " + teamB;
-
-  document.getElementById("modalVenue").value = venue;
-
-  document.getElementById("modal").classList.add("show");
+function closeModal() {
+  const modal = document.getElementById("modal");
+  if (modal) modal.classList.remove("show");
 }
-
-// function closeModal() {
-//   document.getElementById("modal").classList.remove("show");
-// }
-
-/* =========================
-       SAVE
-    ========================= */
 
 function saveSchedule() {
   closeModal();
@@ -1205,12 +1378,6 @@ function saveSchedule() {
 /* =========================
        PUBLISH
     ========================= */
-
-// Grab the Tournament ID dynamically from the URL or a hidden input attribute
-function getTournamentId() {
-  const segments = window.location.pathname.split("/");
-  return segments[segments.length - 1]; // Assuming URL ends with /manage/{id}
-}
 
 // 1. Triggered when clicking the main Publish button
 function publishSchedule() {
@@ -1264,8 +1431,10 @@ let toastTimer;
 
 function showToast(message) {
   const toast = document.getElementById("toast");
+  const toastMessage = document.getElementById("toastMessage");
+  if (!toast || !toastMessage) return;
 
-  document.getElementById("toastMessage").textContent = message;
+  toastMessage.textContent = message;
 
   toast.classList.add("show");
 
@@ -1280,11 +1449,14 @@ function showToast(message) {
        CLOSE MODAL ON OUTSIDE CLICK
     ========================= */
 
-document.getElementById("modal").addEventListener("click", function (e) {
-  if (e.target === this) {
-    closeModal();
-  }
-});
+const legacyModalEl = document.getElementById("modal");
+if (legacyModalEl) {
+  legacyModalEl.addEventListener("click", function (e) {
+    if (e.target === this) {
+      closeModal();
+    }
+  });
+}
 
 /* =========================
        ESCAPE KEY
@@ -1298,7 +1470,11 @@ document.addEventListener("keydown", function (e) {
 
 updateDateDisplay();
 
-// Edit pop up of match
+/* =========================
+       EDIT MATCH POP UP
+       (the older 5-argument openEditModal duplicate was removed;
+       it was already being overridden by this one)
+    ========================= */
 
 // Open the Edit Modal and pre-fill values
 function openEditModal(
@@ -1316,7 +1492,7 @@ function openEditModal(
   ).value = `Match #${matchNumber}: ${teamA} vs ${teamB}`;
   document.getElementById("editMatchId").value = matchId;
 
-  // 2. Properly combine Match Date and Match Time for the datetime-local input (e.g., "2026-08-20T18:00")
+  // 2. Combine Match Date and Match Time for the datetime-local input
   if (matchDate && matchTime) {
     // Format time to HH:mm if it includes seconds
     let formattedTime =
@@ -1328,7 +1504,7 @@ function openEditModal(
     document.getElementById("editMatchDatetime").value = "";
   }
 
-  // 3. Set the current venue location correctly
+  // 3. Set the current venue location
   document.getElementById("editMatchVenue").value =
     venueLocation && venueLocation !== "null" ? venueLocation : "";
 
@@ -1341,7 +1517,7 @@ function closeEditModal() {
   document.getElementById("editMatchModal").style.display = "none";
 }
 
-// Submit edited details via AJAX/Fetch to your backend
+// Submit edited details via fetch to the backend
 async function submitEditMatch(event) {
   event.preventDefault();
   const matchId = document.getElementById("editMatchId").value;
@@ -1349,10 +1525,10 @@ async function submitEditMatch(event) {
   const venue = document.getElementById("editMatchVenue").value;
 
   try {
-    // 1. Immediately close the edit modal popup the second they click save
+    // 1. Close the edit modal as soon as they click save
     closeEditModal();
 
-    // 2. Send data to your Spring Boot backend API in the background
+    // 2. Send data to the Spring Boot backend
     const response = await fetch("/api/match/update", {
       method: "POST",
       headers: {
@@ -1365,57 +1541,113 @@ async function submitEditMatch(event) {
       throw new Error("Failed to update match schedule.");
     }
 
-    // 3. Silently reload the page to show changes instantly without annoying popups
+    // 3. Reload to show the changes
     location.reload();
   } catch (error) {
-    // Only show an error alert if something actually fails on the server
     Swal.fire({
       title: "Error!",
       text: error.message || "Something went wrong.",
       icon: "error",
-      background: "#141417",
+      background: "#0e0f13",
       color: "#fff",
       confirmButtonColor: "#ff914d",
     });
   }
 }
+
 // Three-dot Options Menu handler
 function toggleOptionsMenu(buttonElement) {
   // Logic to toggle a small contextual dropdown popup for quick actions (Reschedule, Delete, etc.)
   alert("Options menu clicked for this fixture slot.");
 }
 
+// ============================================================
+// LIVE SCORING (loaded on demand into #tab-live-scoring)
+// ============================================================
 async function loadLiveScoring(event) {
   event.preventDefault();
+  await openLiveScoring(event.currentTarget);
+}
 
-  const clickedLink = event.currentTarget;
+// Works on a sidebar click AND on page reload.
+// Returns true if Live Scoring opened, false if not.
+async function openLiveScoring(clickedLink) {
+  // On reload there is no click, so find the sidebar link ourselves
+  clickedLink =
+    clickedLink ||
+    document.querySelector('.sidebar-link[data-tab="live-scoring"]');
+
+  // Same setup gate as every other tab
+  if (
+    typeof window.isSetupComplete === "function" &&
+    !window.isSetupComplete()
+  ) {
+    Swal.fire({
+      icon: "warning",
+      title: "Setup Incomplete",
+      text: "Please complete the Match Rules setup first.",
+      confirmButtonText: "OK",
+      confirmButtonColor: "#ff6b00",
+      background: "#1a1a1a",
+      color: "#fff",
+    }).then(function () {
+      if (window.openMatchRules) window.openMatchRules();
+      if (window.switchTab) window.switchTab("match-rules");
+    });
+    return false;
+  }
 
   const tournamentId = getTournamentId();
-
-  // 1. Fetch the Live Scoring content from the server
-  const response = await fetch(
-    `/api/organizer/tournament/${tournamentId}/live-scoring`
-  );
-  const html = await response.text();
-
-  // 2. Put that content inside the tab-live-scoring section
   const liveScoringSection = document.getElementById("tab-live-scoring");
-  liveScoringSection.innerHTML = html;
+  if (!liveScoringSection) {
+    console.error("#tab-live-scoring panel not found");
+    return false;
+  }
 
-  // Run Live Scoring's own setup logic now that its HTML exists
-  initLiveScoring();
+  try {
+    // 1. Fetch the Live Scoring content from the server
+    const response = await fetch(
+      `/api/organizer/tournament/${tournamentId}/live-scoring`
+    );
+    if (!response.ok) throw new Error("Failed to load live scoring");
+    const html = await response.text();
 
-  // 3. Hide ALL tab-panels (Overview, Participants, Brackets, Schedule, Settings, etc.)
-  document.querySelectorAll(".tab-panel").forEach((panel) => {
-    panel.classList.remove("active");
-  });
+    // 2. Put that content inside the tab-live-scoring section
+    liveScoringSection.innerHTML = html;
 
-  // 4. Show ONLY the Live Scoring tab
-  liveScoringSection.classList.add("active");
+    // Run Live Scoring's own setup logic now that its HTML exists
+    if (typeof initLiveScoring === "function") initLiveScoring();
 
-  // 5. Update sidebar highlighting
-  document.querySelectorAll(".sidebar-link").forEach((el) => {
-    el.classList.remove("active");
-  });
-  clickedLink.classList.add("active");
+    // 3. Show ONLY the Live Scoring tab through the shared navigation
+    if (typeof window.switchTab === "function") {
+      window.switchTab("live-scoring");
+    } else {
+      document
+        .querySelectorAll(".tab-panel")
+        .forEach((panel) => panel.classList.remove("active"));
+      liveScoringSection.classList.add("active");
+    }
+
+    // 4. Highlight the sidebar link
+    document
+      .querySelectorAll(".sidebar-link")
+      .forEach((el) => el.classList.remove("active"));
+    if (clickedLink) clickedLink.classList.add("active");
+
+    return true;
+  } catch (error) {
+    console.error("Live scoring load failed:", error);
+    Swal.fire({
+      title: "Error!",
+      text: "Could not load Live Scoring. Please try again.",
+      icon: "error",
+      confirmButtonColor: "#ff6b00",
+      background: "#1a1a1a",
+      color: "#fff",
+    });
+    return false;
+  }
 }
+
+// Lets the reload code at the top of the file call it
+window.openLiveScoring = openLiveScoring;

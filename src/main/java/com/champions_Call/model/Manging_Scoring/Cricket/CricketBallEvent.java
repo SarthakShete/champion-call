@@ -55,6 +55,9 @@ public class CricketBallEvent {
     private Long nonStrikerId;
     private Long bowlerId;
 
+
+    private Long fielderId;
+
     // Runs
     private int runsOffBat;
     private int completedRuns;
@@ -122,6 +125,13 @@ public class CricketBallEvent {
         return innings;
     }
 
+    public Long getFielderId() {
+    return fielderId;
+}
+
+public void setFielderId(Long fielderId) {
+    this.fielderId = fielderId;
+}
     public void setInnings(CricketInnings innings) {
         this.innings = innings;
     }

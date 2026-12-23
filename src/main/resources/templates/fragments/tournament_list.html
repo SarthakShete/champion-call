@@ -165,25 +165,33 @@
         </div>
 
         <div class="actions">
+          <!-- Show Complete Process only while wizard is unfinished -->
           <a
-            th:if="${t.status.name() == 'UNPUBLISHED'}"
-            th:href="@{'/api/organizer/tournament/create-tournament/step-' + (${t.currentStep != null ? t.currentStep : 1}) + '?id=' + ${t.id}}"
+            th:if="${t.currentStep == null or t.currentStep < 5}"
+            th:href="@{'/api/organizer/tournament/create-tournament/step-' + 
+            (${t.currentStep != null ? t.currentStep : 1}) + '?id=' + ${t.id}}"
             class="btn-complete"
           >
             Complete Process
           </a>
 
-          <th:block th:unless="${t.status.name() == 'UNPUBLISHED'}">
+          <!-- Show View Details and Manage Tournament after wizard completion -->
+          <th:block th:if="${t.currentStep != null and t.currentStep >= 5}">
             <a
               th:href="@{'/api/organizer/tournament/view/' + ${t.id}}"
               class="btn-secondary"
-              >View Details</a
             >
+              View Details
+            </a>
 
-            <!-- THIS MUST BE AN <a href> TAG, NOT A BUTTON -->
-            <a th:href="@{/api/organizer/tournament/manage/{id}(id=${t.id})}" class="btn-edit" style="text-decoration: none; display: inline-block;">
-    Manage Tournament
-</a>
+            <a
+              th:href="@{/api/organizer/tournament/manage/{id}(id=${t.id}, sport=${t.sport})}"
+              class="btn-edit"
+              style="text-decoration: none; display: inline-block"
+            >
+              Manage Tournament
+            </a>
+          </th:block>
         </div>
       </div>
     </div>

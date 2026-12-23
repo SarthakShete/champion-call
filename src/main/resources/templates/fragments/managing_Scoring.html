@@ -1,7 +1,15 @@
-<!-- Fonts used by the scorekeeper UI. If your main layout already loads
-     these two families, you can delete this line. -->
+<!--
+  MATCH RULES
+  Managing_Scoring.js now also contains the Match Rules screen and the
+  "Match Rules" sidebar item. Nothing in this fragment needs to change.
+  To show the sidebar item as soon as the organizer clicks "Manage Tournament"
+  (not only on the scoring screen), the tournament MANAGE page (the page that
+  has the sidebar) must also load this one script:
+      <script th:src="@{/js/fragments/Managing_Scoring/Managing_Scoring.js}"></script>
+-->
 
-<!-- Fonts used by the scorekeeper UI -->
+<!-- Fonts used by the scorekeeper UI. If your main layout already loads
+     these two families, you can delete this link. -->
 <link
   rel="stylesheet"
   href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600;700;800&display=swap"
@@ -11,11 +19,17 @@
 <link rel="stylesheet" th:href="@{/css/fragments/Managing_Scoring.css}" />
 
 <div th:fragment="content" class="cc-wrap">
+  <!--
+    data-tournament-id lets the scorekeeper read the Match Rules saved for this
+    tournament (overs, max wickets, max overs per bowler).
+    Pass "tournamentId" in the controller model. If it is missing the
+    attribute is simply left empty and the scorekeeper uses its defaults.
+  -->
   <div
     id="scorekeeperRoot"
     class="cc-root"
     data-role="SCORER"
-    th:attr="data-match-id=${matchId}, data-scorekeeper=${scorerName}"
+    th:attr="data-match-id=${matchId}, data-scorekeeper=${scorerName}, data-tournament-id=${tournamentId}"
   ></div>
   <!-- Squads.js mounts the popup here -->
   <div id="squadsRoot" class="cc-root"></div>

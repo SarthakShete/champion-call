@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.ResponseBody;
 import com.champions_Call.Form.Managing_Score.Cricket.CricketMatchSquadsDTO;
 import com.champions_Call.Form.Managing_Score.Cricket.CricketMatchStateDTO;
 import com.champions_Call.Form.Managing_Score.Cricket.CricketScoringRequest;
+import com.champions_Call.Form.Managing_Score.Cricket.IncomingBatterRequest;
 import com.champions_Call.model.Manging_Scoring.Cricket.CricketMatch.TossDecision;
 import com.champions_Call.service.CricketScoringService;
 
@@ -138,6 +139,67 @@ public class CricketWebSocketController {
 
         return ResponseEntity.ok(state);
     }
+
+        @PostMapping("/api/scorer/match/{matchId}/incoming-batter")
+                public ResponseEntity<CricketMatchStateDTO> selectIncomingBatter(
+                        @PathVariable Long matchId,
+                        @RequestBody IncomingBatterRequest request) {
+
+                CricketMatchStateDTO state =
+                        cricketScoringService.selectIncomingBatter(
+                                matchId,
+                                request.playerId());
+
+                messagingTemplate.convertAndSend(
+                        "/topic/matches/" + matchId + "/cricket",
+                        state);
+
+                return ResponseEntity.ok(state);
+        }
+
+        @PostMapping("/api/scorer/match/{matchId}/next-bowler")
+        @ResponseBody
+        public ResponseEntity<CricketMatchStateDTO> selectNextBowler(
+                @PathVariable Long matchId,
+                @RequestBody Map<String, Long> request) {
+
+                CricketMatchStateDTO state =
+                        cricketScoringService.selectNextBowler(
+                                matchId,
+                                request.get("playerId")
+                        );
+
+                messagingTemplate.convertAndSend(
+                        "/topic/matches/" + matchId + "/cricket",
+                        state
+                );
+
+                return ResponseEntity.ok(state);
+        }
+
+        
+        @PostMapping("/api/scorer/match/{matchId}/start-second-innings")
+        @ResponseBody
+        public ResponseEntity<CricketMatchStateDTO> startSecondInnings(
+                @PathVariable Long matchId,
+                @RequestBody Map<String, Long> request) {
+
+                CricketMatchStateDTO state =
+                        cricketScoringService.startSecondInnings(
+                                matchId,
+                                request.get("strikerId"),
+                                request.get("nonStrikerId"),
+                                request.get("bowlerId")
+                        );
+
+                messagingTemplate.convertAndSend(
+                        "/topic/matches/" + matchId + "/cricket",
+                        state
+                );
+
+                return ResponseEntity.ok(state);
+        }
+
 
 
 

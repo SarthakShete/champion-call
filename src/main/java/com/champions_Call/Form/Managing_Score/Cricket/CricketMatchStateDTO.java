@@ -6,6 +6,10 @@ public record CricketMatchStateDTO(
 
         Long matchId,
 
+        // required for undo
+        String latestEventId,
+
+
         // Match information
         String matchStatus,
         String battingTeam,
@@ -43,7 +47,15 @@ public record CricketMatchStateDTO(
         int legByes,
 
         // Current innings
-        int inningsNumber
+        int inningsNumber,
+        boolean awaitingNextBowler,
+
+        String firstInningsBattingTeam,
+        int firstInningsTotalRuns,
+        int firstInningsWickets,
+        int firstInningsOvers,
+        int firstInningsBalls
+
 
 ) {
 

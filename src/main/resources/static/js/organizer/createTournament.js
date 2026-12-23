@@ -61,7 +61,7 @@ function updateWizardUI() {
   const cancelBtn = document.querySelector(".btn-cancel");
 
   if (currentStep === totalSteps) {
-    nextBtn.textContent = "Publish Tournament";
+    nextBtn.textContent = "Save & Finish";
   } else {
     nextBtn.textContent = "Save & Next";
   }
@@ -210,7 +210,7 @@ function showSweetAlert(content, type) {
     icon: swalIcon,
     title: swalTitle,
     text: content,
-    background: "#1f2937",
+    background: "#0e0f13",
     color: "#ffffff",
     confirmButtonColor: "#ea580c",
     customClass: { popup: "rounded-xl" },

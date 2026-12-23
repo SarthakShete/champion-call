@@ -24,5 +24,19 @@ public interface CricketScoringService {
     CricketMatchSquadsDTO getMatchSquads(Long matchId);
 
     public CricketMatchStateDTO startMatch(Long matchId,Long strikerId,Long nonStrikerId, Long bowlerId);
+    
+    // Initializes the second innings with opening players.
+    CricketMatchStateDTO startSecondInnings(
+        Long matchId,
+        Long strikerId,
+        Long nonStrikerId,
+        Long bowlerId
+    );
+
+    CricketMatchStateDTO selectIncomingBatter(
+        Long matchId,
+        Long playerId);
+
+    CricketMatchStateDTO selectNextBowler(Long matchId, Long playerId);
   
 }

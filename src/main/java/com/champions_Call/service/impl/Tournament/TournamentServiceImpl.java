@@ -1,4 +1,4 @@
-package com.champions_Call.service.impl;
+package com.champions_Call.service.impl.Tournament;
 
 
 import java.time.LocalDate;
@@ -21,10 +21,12 @@ import com.champions_Call.model.match.Match;
 import com.champions_Call.model.organizer.OrganizerProfile;
 import com.champions_Call.model.organizer.Prize;
 import com.champions_Call.model.player.PlayerProfile;
-import com.champions_Call.repository.TournamentRepository;
 import com.champions_Call.repository.MatchRepository;
 import com.champions_Call.repository.OrganizerProfileRepo;
-import com.champions_Call.service.TournamentService;
+import com.champions_Call.repository.Tournament.CricketTournamentRulesRepository;
+import com.champions_Call.repository.Tournament.FootballTournamentRulesRepository;
+import com.champions_Call.repository.Tournament.KabaddiTournamentRulesRepository;
+import com.champions_Call.repository.Tournament.TournamentRepository;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -36,6 +38,7 @@ import com.champions_Call.Helper.RegistrationTeamStatus;
 import com.champions_Call.model.Team.TeamRegistration;
 import com.champions_Call.service.MatchService;
 import com.champions_Call.service.TeamRegistrationService;
+import com.champions_Call.service.Tournament.TournamentService;
 
 import jakarta.persistence.criteria.Predicate;
 import com.champions_Call.Helper.MatchStatus;
@@ -56,6 +59,16 @@ public class TournamentServiceImpl implements TournamentService{
   @Autowired
   private MatchService matchService;
 
+  @Autowired
+  private CricketTournamentRulesRepository cricketRulesRepo;
+
+  @Autowired
+  private FootballTournamentRulesRepository footballRulesRepo;
+
+  @Autowired
+  private KabaddiTournamentRulesRepository kabaddiRulesRepo;
+
+  
   @Override
   public Tournament getTournamentId(Long id) {
     
@@ -76,7 +89,7 @@ public class TournamentServiceImpl implements TournamentService{
     return tournamentRepo.existsByTournamentName(tournamentName);
   }
 
-  @Override
+    @Override
     @Transactional
     public Tournament saveTournament(Tournament tournament) {
         System.out.println("The saveTournament is called....");
@@ -162,7 +175,7 @@ public class TournamentServiceImpl implements TournamentService{
         
       Optional<OrganizerProfile> organizerProfile = organizerProfileRepo.findByUserId(OrganizerId);
     
-      if(organizerProfile == null) return false;
+      if(organizerProfile.isEmpty()) return false;
 
       OrganizerProfile profile = organizerProfile.get();
 
@@ -412,6 +425,7 @@ public class TournamentServiceImpl implements TournamentService{
         }
     }
 
+    @Transactional 
     @Override
     public void saveManualFixturesBatch(Long tournamentId, ManualFixturesRequestDto requestDto) {
 
@@ -439,20 +453,62 @@ public class TournamentServiceImpl implements TournamentService{
             match.setVenueLocation(dto.getVenueLocation());
             match.setStatus(MatchStatus.SCHEDULED);
 
-            // Look up and assign Team A using the ID from JavaScript
+                // Look up and validate Team A
             if (dto.getTeamAId() != null) {
-                TeamRegistration teamA = teamRegistrationService.getTeamById(dto.getTeamAId());
+
+                TeamRegistration teamA =
+                    teamRegistrationService.getTeamById(dto.getTeamAId());
+
+                if (teamA == null) {
+                    throw new RuntimeException(
+                        "Team A not found: " + dto.getTeamAId()
+                    );
+                }
+
+                if (teamA.getTournament() == null || !tournamentId.equals(teamA.getTournament().getId())) {
+                    throw new RuntimeException(
+                        "Team A does not belong to this tournament."
+                    );
+                }
+
                 match.setTeamA(teamA);
             }
 
-            // Look up and assign Team B using the ID from JavaScript
+
+            // Look up and validate Team B
             if (dto.getTeamBId() != null) {
-                TeamRegistration teamB = teamRegistrationService.getTeamById(dto.getTeamBId());
+
+                TeamRegistration teamB =
+                    teamRegistrationService.getTeamById(dto.getTeamBId());
+
+                if (teamB == null) {
+                    throw new RuntimeException(
+                        "Team B not found: " + dto.getTeamBId()
+                    );
+                }
+
+                if (teamB.getTournament() == null || !tournamentId.equals(teamB.getTournament().getId())) {
+                    throw new RuntimeException(
+                        "Team B does not belong to this tournament."
+                    );
+                }
+
                 match.setTeamB(teamB);
+            }
+
+            if (match.getTeamA() != null &&
+                match.getTeamB() != null &&
+                match.getTeamA().getId().equals(match.getTeamB().getId())) {
+
+                throw new RuntimeException(
+                    "A team cannot play against itself."
+                );
             }
 
             matchesToSave.add(match);
         }
+
+        
         
         // Save all matches to the database
         matchService.saveAll(matchesToSave);

@@ -1,4 +1,4 @@
-package com.champions_Call.repository.Manging_Score_Cricket;
+package com.champions_Call.repository.Managing_Scoring.Manging_Score_Cricket;
 
 import java.util.List;
 import java.util.Optional;

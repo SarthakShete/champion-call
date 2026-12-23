@@ -54,12 +54,7 @@ public class Tournament {
     private String playerCategory;
 
     private Integer oversPerInnings;
-
-
-
-
     private Double totalRevenue;
-
 
     private Integer registeredTeams = 0;
 
@@ -91,6 +86,10 @@ public class Tournament {
 
     @Column(nullable = false)
     private boolean isSchedulePublished = false;
+
+    // Common match rules
+    private String walkoverRule;
+    private String abandonedMatchRule;
 
     // Getter and Setter
     public boolean isSchedulePublished() {
@@ -294,9 +293,20 @@ public class Tournament {
     public int getRegisteredTeams() {
         return registeredTeams;
     }
-
     public void setRegisteredTeams(int registeredTeams) {
         this.registeredTeams = registeredTeams;
+    }
+    public String getWalkoverRule() {
+        return walkoverRule;
+    }
+    public void setWalkoverRule(String walkoverRule) {
+        this.walkoverRule = walkoverRule;
+    }
+    public String getAbandonedMatchRule() {
+        return abandonedMatchRule;
+    }
+    public void setAbandonedMatchRule(String abandonedMatchRule) {
+        this.abandonedMatchRule = abandonedMatchRule;
     }
 
 }

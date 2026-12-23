@@ -22,6 +22,16 @@
     <link rel="stylesheet" th:href="@{/css/tournament/manageTournament.css}" />
   </head>
   <body>
+    <div
+      id="tournamentSportData"
+      th:attr="
+        data-tournament-sport=${tournamentSport},
+        data-setup-complete=${setupComplete},
+        data-tournament-status=${tournamentStatus},
+        data-tournament-name=${tournament.tournamentName}
+      "
+      style="display: none"
+    ></div>
     <!-- ===== TOP ORGANIZER NAVBAR (fragment) ===== -->
     <div
       th:replace="~{fragments/organizerNavbar :: organizerNavbar('manageTournament',${organizerProfile})}"
@@ -1578,5 +1588,8 @@
     <script th:src="@{/js/fragments/organizerNavbar.js}"></script>
     <script th:src="@{/js/fragments/liveScoringContent.js}"></script>
     <script th:src="@{/js/tournament/manageTournament.js}"></script>
+    <script
+      th:src="@{/js/fragments/Managing_Scoring/Managing_Scoring.js}"
+    ></script>
   </body>
 </html>

@@ -8,10 +8,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -40,6 +42,8 @@ import com.champions_Call.Form.Match.ScoringAccessDTO;
 import com.champions_Call.Form.Player.PlayerDetailDTO;
 import com.champions_Call.Form.Team.RosterEntryDTO;
 import com.champions_Call.Form.Team.TeamRegistrationDto;
+import com.champions_Call.Form.Tournament.SaveTournamentRulesRequestDTO;
+import com.champions_Call.Form.Tournament.TournamentRulesRequestDTO;
 import com.champions_Call.Form.organizer.NotificationDTO;
 import com.champions_Call.Form.organizer.TournamentDTO;
 import com.champions_Call.Helper.AppConstants;
@@ -52,6 +56,9 @@ import com.champions_Call.mapper.TournamentMapper;
 import com.champions_Call.model.User;
 import com.champions_Call.model.Team.TeamRegistration;
 import com.champions_Call.model.Team.TeamRoster;
+import com.champions_Call.model.Tournament.CricketTournamentRules;
+import com.champions_Call.model.Tournament.FootballTournamentRules;
+import com.champions_Call.model.Tournament.KabaddiTournamentRules;
 import com.champions_Call.model.Tournament.Tournament;
 import com.champions_Call.model.Tournament.TournamentRegistrationStatus;
 import com.champions_Call.model.Tournament.TournamentRule;
@@ -62,7 +69,7 @@ import com.champions_Call.model.match.Match;
 import com.champions_Call.model.organizer.OrganizerProfile;
 import com.champions_Call.model.organizer.Prize;
 import com.champions_Call.model.player.PlayerProfile;
-import com.champions_Call.repository.TournamentRepository;
+import com.champions_Call.repository.Tournament.TournamentRepository;
 import com.champions_Call.service.FileUploadService;
 import com.champions_Call.service.ImageService;
 import com.champions_Call.service.OrganizerService;
@@ -70,7 +77,10 @@ import com.champions_Call.service.PlayerService;
 import com.champions_Call.service.SecurityUtils;
 import com.champions_Call.service.TeamRegistrationService;
 import com.champions_Call.service.TeamRosterService;
-import com.champions_Call.service.TournamentService;
+import com.champions_Call.service.Tournament.CricketTournamentRulesService;
+import com.champions_Call.service.Tournament.FootballTournamentRulesService;
+import com.champions_Call.service.Tournament.KabaddiTournamentRulesService;
+import com.champions_Call.service.Tournament.TournamentService;
 import com.champions_Call.service.EmailNotificationService;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -79,6 +89,7 @@ import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
+import jakarta.transaction.Transactional;
 import jakarta.validation.Valid;
 
 import org.springframework.http.HttpStatus;
@@ -129,38 +140,55 @@ public class TournamentController {
   @Autowired
   private EmailNotificationService emailNotificationService;
 
+    @Autowired
+    private CricketTournamentRulesService cricketRulesService;
+
+    @Autowired
+    private FootballTournamentRulesService footballRulesService;
+
+    @Autowired
+    private KabaddiTournamentRulesService kabaddiRulesService;
+
 
   @Autowired
   private NotificationService notificationService;
 
     @GetMapping("/list")
-    public String TournamentList(Model model,
-        @RequestParam(defaultValue = "0") int page,
-        @RequestParam(defaultValue = AppConstants.PAGE_SIZE) int size
-    ){
-        Pageable pageable = PageRequest.of(page, size, Sort.by("startDate").ascending());
+    public String TournamentList(
+            Model model,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = AppConstants.PAGE_SIZE) int size
+    ) {
 
-        // Create a specification to exclude UNPUBLISHED tournaments for public viewing
-        Specification<Tournament> spec = (root, query, cb) -> {
-            return cb.notEqual(root.get("status"), TournamentStatus.UNPUBLISHED);
-        };
+        Pageable pageable = PageRequest.of(
+                page,
+                size,
+                Sort.by("startDate").ascending()
+        );
 
-        // Fetch paginated tournaments using the specification
-        Page<Tournament> tournamentPage = tournamentService.findAll(spec, pageable);
+        // Show tournaments open for registration OR currently ongoing
+        Specification<Tournament> spec = (root, query, cb) ->
+                root.get("status").in(
+                        TournamentStatus.REGISTRATION_OPEN,
+                        TournamentStatus.ONGOING
+                );
 
-        // Take a logged-in user    
+        Page<Tournament> tournamentPage =
+                tournamentService.findAll(spec, pageable);
+
         User user = securityUtils.getLoggedInUser();
 
         PlayerProfile playerProfile = null;
 
         if (user != null) {
-            playerProfile = playerService.getPlayerProfileByUser(user).orElse(null);
+            playerProfile =
+                    playerService.getPlayerProfileByUser(user).orElse(null);
         }
 
-        // Only add profile if it's not null, or pass null safely without calling methods on it
         if (playerProfile != null) {
             model.addAttribute("profile", playerProfile);
         }
+
         model.addAttribute("tournaments", tournamentPage.getContent());
         model.addAttribute("currentPage", tournamentPage.getNumber());
         model.addAttribute("totalPages", tournamentPage.getTotalPages());
@@ -648,31 +676,30 @@ public class TournamentController {
             tournament.setCurrentStep(nextStep);
         }
 
-       if ("PUBLISH".equals(request.getParameter("action"))) {
+        if ("PUBLISH".equals(request.getParameter("action"))) {
 
+            // 1. Verify organizer identity
             User user = securityUtils.getLoggedInUser();
-
 
             OrganizerProfile organizerProfile = organizerService.getByUser(user);
 
-
-            if(organizerProfile == null || !organizerProfile.isIdentityVerified()){
-                return ResponseEntity.ok(Map.of(
-                    "success", false,
-                    "requiresIdentity", true, // Frontend uses this flag
-                    "message", "Identity verification is required to publish a tournament. Please complete your profile."
-                ));
+            if (organizerProfile == null || !organizerProfile.isIdentityVerified()) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(Map.of("message", "Please verify your organizer identity first."));
             }
-            // Both are finished!
-            tournament.setSetupStatus(TournamentRegistrationStatus.COMPLETE);
-            tournament.setStatus(TournamentStatus.REGISTRATION_OPEN); 
-        } else {
-            // Organizer stopped early or saved for later
-            tournament.setSetupStatus(TournamentRegistrationStatus.INCOMPLETE);
-            tournament.setStatus(TournamentStatus.UNPUBLISHED);
+
+            // 2. Mark tournament creation wizard as completed
+            tournament.setCurrentStep(5);
+
         }
 
-        // finally save the tournament into the db
+        // 3. Match Rules are still pending
+        tournament.setSetupStatus(TournamentRegistrationStatus.INCOMPLETE);
+
+        // 4. Keep tournament unpublished
+        tournament.setStatus(TournamentStatus.UNPUBLISHED);
+
+        // 5. Save tournament into database
         Tournament savedTournament = tournamentService.saveTournament(tournament);
 
         return ResponseEntity.ok(Map.of(
@@ -1017,7 +1044,9 @@ public class TournamentController {
 
         OrganizerProfile organizerProfile = organizerService.getByUser(user);
 
-        if(organizerProfile ==null)  System.out.println("Organizer Null in Manage routee");
+        if (organizerProfile == null) {
+            return "redirect:/login";
+        }
 
         System.out.println("The Manage routte Organizer name is : "+organizerProfile.getOrganizationName());
 
@@ -1030,7 +1059,27 @@ public class TournamentController {
 
         // Take a tournament based on the id..}
         Tournament tournament = tournamentService.getTournamentId(id);
+
+        if (tournament == null) {
+            return "redirect:/";
+        }
+
+        // Verify that this tournament belongs to the logged-in organizer
+        if (tournament.getOrganizer() == null ||
+                !Objects.equals(tournament.getOrganizer().getId(), organizerProfile.getId())) {
+            return "redirect:/";
+        }
+
         model.addAttribute("tournament", tournament);
+        // Check whether tournament setup and sport-specific Match Rules are complete
+        boolean setupComplete = isTournamentSetupComplete(tournament);
+
+        model.addAttribute("setupComplete", setupComplete);
+        model.addAttribute("setupStatus", tournament.getSetupStatus());
+        model.addAttribute("tournamentStatus", tournament.getStatus());
+
+        // ADD THIS
+        model.addAttribute("tournamentSport", tournament.getSport().toString().toLowerCase());
 
         // Gather all teams registered for this tournament..
         List<TeamRegistration> Teams = teamRegistrationService.getTeamsByTournament(tournament);
@@ -1334,6 +1383,97 @@ public class TournamentController {
         }
     }
 
+
+    @PostMapping("/{tournamentId}/go-live")
+    @Transactional
+    @ResponseBody
+    public ResponseEntity<?> goLiveTournament(
+            @PathVariable Long tournamentId) {
+
+        // 1. Get logged-in user
+        User user = securityUtils.getLoggedInUser();
+
+        if (user == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("message", "Please login first."));
+        }
+
+        // 2. Verify organizer identity
+        if (!tournamentService.canPublish(user.getId())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of(
+                            "message",
+                            "Please verify your organizer identity first."
+                    ));
+        }
+
+        // 3. Get organizer profile
+        OrganizerProfile organizer = organizerService.getByUser(user);
+
+        if (organizer == null) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("message", "Organizer profile not found."));
+        }
+
+        // 4. Find tournament
+        Tournament tournament =
+                tournamentService.getTournamentId(tournamentId);
+
+        if (tournament == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("message", "Tournament not found."));
+        }
+
+        // 5. Verify tournament ownership
+        if (tournament.getOrganizer() == null ||
+                !Objects.equals(
+                        tournament.getOrganizer().getId(),
+                        organizer.getId())) {
+
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of(
+                            "message",
+                            "You are not authorized to publish this tournament."
+                    ));
+        }
+
+        // 6. Prevent publishing an already published tournament
+        if (tournament.getStatus() != TournamentStatus.UNPUBLISHED) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of(
+                            "message",
+                            "This tournament has already been published or is no longer a draft."
+                    ));
+        }
+
+        // 7. Verify Match Rules and tournament setup
+        boolean setupComplete = isTournamentSetupComplete(tournament);
+
+        if (!setupComplete ||
+                tournament.getSetupStatus() != TournamentRegistrationStatus.COMPLETE) {
+
+            return ResponseEntity.badRequest()
+                    .body(Map.of(
+                            "message",
+                            "Please complete your tournament setup and Match Rules first."
+                    ));
+        }
+
+        // 8. Make tournament LIVE for public registration
+        tournament.setStatus(TournamentStatus.REGISTRATION_OPEN);
+
+        tournamentRepo.save(tournament);
+
+        // 9. Return success response
+        return ResponseEntity.ok(Map.of(    
+                "success", true,
+                "message", "Tournament published successfully!",
+                "tournamentId", tournament.getId(),
+                "tournamentName", tournament.getTournamentName(),
+                "status", tournament.getStatus().name()
+        ));
+    }
+
     @PostMapping("/publish/{tournamentId}")
     public ResponseEntity<?> publishTournamentSchedule(@PathVariable Long tournamentId){
         try{
@@ -1399,6 +1539,524 @@ public class TournamentController {
         return "fragments/liveScoringContent :: content";
     }
 
+
+    @GetMapping("/{tournamentId}/rules")
+    public ResponseEntity<?> getTournamentRules(
+            @PathVariable Long tournamentId) {
+
+        try {
+
+            // STEP 1: Get logged-in user
+            User user = securityUtils.getLoggedInUser();
+
+            if (user == null) {
+                return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                        .body(Map.of("message", "Please login first"));
+            }
+
+            // STEP 2: Get organizer profile
+            OrganizerProfile organizer = organizerService.getByUser(user);
+
+            if (organizer == null) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(Map.of("message", "Organizer profile not found"));
+            }
+
+            // STEP 3: Fetch tournament
+            Tournament tournament =
+                    tournamentService.getTournamentId(tournamentId);
+
+            if (tournament == null) {
+                return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                        .body(Map.of("message", "Tournament not found"));
+            }
+
+            // STEP 4: Verify tournament ownership
+            if (tournament.getOrganizer() == null ||
+                    !Objects.equals(
+                            tournament.getOrganizer().getId(),
+                            organizer.getId())) {
+
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(Map.of(
+                                "message",
+                                "You are not authorized to access these rules"
+                        ));
+            }
+
+            // STEP 5: Prepare response
+            Map<String, Object> response = new HashMap<>();
+
+            // =====================================
+            // CRICKET RULES
+            // =====================================
+
+            Optional<CricketTournamentRules> cricketOptional =
+                    Optional.ofNullable(cricketRulesService.getCricketRules(tournamentId));
+
+            if (cricketOptional.isPresent()) {
+
+                CricketTournamentRules r = cricketOptional.get();
+
+                Map<String, Object> cricket = new HashMap<>();
+
+                cricket.put("overs", r.getOversPerInnings());
+                cricket.put("players", r.getPlayersPerTeam());
+                cricket.put("maxWickets", r.getMaxWickets());
+                cricket.put("ballsPerOver", r.getBallsPerOver());
+                cricket.put("maxOversPerBowler", r.getMaxOversPerBowler());
+                cricket.put("powerplayOvers", r.getPowerplayOvers());
+
+                cricket.put("wideAddsRun", r.getWideExtraRuns() > 0);
+                cricket.put("noBallAddsRun", r.getNoBallExtraRuns() > 0);
+
+                cricket.put("freeHitOnNoBall", r.isFreeHitAfterNoBall());
+                cricket.put("superOver", r.isSuperOverOnTie());
+                cricket.put("minOversForResult", r.getMinimumOversForResult());
+
+                Map<String, Object> points = new HashMap<>();
+
+                points.put("win", r.getPointsForWin());
+                points.put("tie", r.getPointsForTie());
+                points.put("noResult", r.getPointsForNoResult());
+                points.put("loss", r.getPointsForLoss());
+
+                cricket.put("points", points);
+
+                cricket.put(
+                        "tieBreakers",
+                        convertTieBreakers(r.getTableTieBreakers())
+                );
+
+                response.put("cricket", cricket);
+            }
+
+            // =====================================
+            // FOOTBALL RULES
+            // =====================================
+
+            Optional<FootballTournamentRules> footballOptional =
+                    Optional.ofNullable(footballRulesService.getFootballRules(tournamentId));
+
+            if (footballOptional.isPresent()) {
+
+                FootballTournamentRules r = footballOptional.get();
+
+                Map<String, Object> football = new HashMap<>();
+
+                football.put("playersOnField", r.getPlayersOnField());
+                football.put("squadSize", r.getSquadSize());
+                football.put("substitutes", r.getSubstitutesAllowed());
+
+                football.put("halves", r.getNumberOfHalves());
+                football.put("minutesPerHalf", r.getMinutesPerHalf());
+                football.put("halfTimeMinutes", r.getHalfTimeBreakMinutes());
+
+                football.put("drawAllowed", r.isDrawAllowed());
+                football.put("extraTime", r.isExtraTimeEnabled());
+                football.put("extraTimeMinutes", r.getExtraTimeMinutesPerHalf());
+
+                football.put("penaltyShootout", r.isPenaltyShootoutEnabled());
+                football.put("penaltyKicks", r.getKicksBeforeSuddenDeath());
+
+                football.put("offside", r.isOffsideEnabled());
+                football.put(
+                        "yellowsForSuspension",
+                        r.getYellowCardsForSendingOff()
+                );
+
+                Map<String, Object> points = new HashMap<>();
+
+                points.put("win", r.getPointsForWin());
+                points.put("draw", r.getPointsForDraw());
+                points.put("loss", r.getPointsForLoss());
+
+                football.put("points", points);
+
+                football.put(
+                        "tieBreakers",
+                        convertTieBreakers(r.getTableTieBreakers())
+                );
+
+                response.put("football", football);
+
+            }
+
+            // =====================================
+            // KABADDI RULES
+            // =====================================
+
+            Optional<KabaddiTournamentRules> kabaddiOptional =
+                    Optional.ofNullable(kabaddiRulesService.getKabaddiRules(tournamentId));
+
+            if (kabaddiOptional.isPresent()) {
+
+                KabaddiTournamentRules r = kabaddiOptional.get();
+
+                Map<String, Object> kabaddi = new HashMap<>();
+
+                kabaddi.put("playersOnMat", r.getPlayersOnMat());
+                kabaddi.put("squadSize", r.getSquadSize());
+                kabaddi.put("substitutes", r.getSubstitutesAllowed());
+
+                kabaddi.put("halves", r.getNumberOfHalves());
+                kabaddi.put("minutesPerHalf", r.getMinutesPerHalf());
+                kabaddi.put("breakMinutes", r.getHalfTimeBreakMinutes());
+
+                kabaddi.put("raidSeconds", r.getRaidTimeLimitSeconds());
+                kabaddi.put("doOrDie", r.isDoOrDieOnThirdEmptyRaid());
+
+                kabaddi.put(
+                        "bonusMinDefenders",
+                        r.getDefendersRequiredForBonus()
+                );
+
+                kabaddi.put(
+                        "superTackle",
+                        r.getSuperTackleDefenderCount() > 0
+                );
+
+                kabaddi.put(
+                        "superTackleMaxDefenders",
+                        r.getSuperTackleDefenderCount()
+                );
+
+                kabaddi.put("allOutBonus", r.getAllOutBonusPoints());
+                kabaddi.put("timeoutsPerHalf", r.getTimeoutsPerHalf());
+
+                kabaddi.put(
+                        "timeoutSeconds",
+                        r.getTimeoutLengthMinutes() * 60
+                );
+
+                kabaddi.put("tieBreak", r.getTieBreakMethod());
+                kabaddi.put("pointsMode", r.getPointsStyle());
+
+                Map<String, Object> pointsSimple = new HashMap<>();
+
+                pointsSimple.put("win", r.getSimpleWinPoints());
+                pointsSimple.put("tie", r.getSimpleTiePoints());
+                pointsSimple.put("loss", r.getSimpleLossPoints());
+
+                kabaddi.put("pointsSimple", pointsSimple);
+
+                Map<String, Object> pointsPro = new HashMap<>();
+
+                pointsPro.put("win", r.getProWinPoints());
+                pointsPro.put("tie", r.getProTiePoints());
+                pointsPro.put("lossWithin7", r.getProCloseLossPoints());
+                pointsPro.put("loss", r.getProBigLossPoints());
+
+                kabaddi.put("pointsPro", pointsPro);
+
+                response.put("kabaddi", kabaddi);
+
+            }
+
+            // =====================================
+            // COMMON TOURNAMENT RULES
+            // =====================================
+
+            Map<String, Object> common = new HashMap<>();
+
+            common.put("tournamentType", tournament.getTournamentStyle());
+            common.put("minPlayers", tournament.getMinSquadSize());
+            common.put("maxPlayers", tournament.getMaxSquadSize());
+            common.put("category", tournament.getPlayerCategory());
+            common.put("walkoverRule", tournament.getWalkoverRule());
+            common.put("abandonedRule", tournament.getAbandonedMatchRule());
+
+            response.put("tournament", common);
+
+            // STEP 6: Return response
+            return ResponseEntity.ok(response);
+
+        } catch (Exception e) {
+
+            e.printStackTrace();
+
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(Map.of(
+                            "message", "Failed to fetch tournament rules",
+                            "error", e.getMessage() != null
+                                    ? e.getMessage()
+                                    : "Unknown error"
+                    ));
+        }
+    }
+
+
+    // =====================================
+    // TIE BREAKER CONVERSION
+    // =====================================
+
+    private List<String> convertTieBreakers(String value) {
+
+        if (value == null || value.isBlank()) {
+            return new ArrayList<>();
+        }
+
+        return java.util.Arrays.stream(value.split(","))
+                .map(String::trim)
+                .map(String::toLowerCase)
+                .map(s -> {
+                    StringBuilder result = new StringBuilder();
+                    boolean upperNext = false;
+
+                    for (char c : s.toCharArray()) {
+
+                        if (c == '_') {
+                            upperNext = true;
+                        } else {
+                            result.append(
+                                    upperNext
+                                            ? Character.toUpperCase(c)
+                                            : c
+                            );
+
+                            upperNext = false;
+                        }
+                    }
+
+                    return result.toString();
+                })
+                .collect(Collectors.toList());
+    }
+
+    @PostMapping("/{tournamentId}/rules")
+    @Transactional
+    public ResponseEntity<?> saveTournamentRules(
+            @PathVariable Long tournamentId,
+            @RequestBody SaveTournamentRulesRequestDTO requestDTO) {
+
+        // 1. Get logged-in user
+        User user = securityUtils.getLoggedInUser();
+
+        if (user == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("message", "Please login first"));
+        }
+
+        // 2. Get organizer profile
+        OrganizerProfile organizer = organizerService.getByUser(user);
+
+        if (organizer == null) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("message", "Organizer profile not found"));
+        }
+
+        // 3. Find tournament
+        Tournament tournament = tournamentService.getTournamentId(tournamentId);
+
+        if (tournament == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("message", "Tournament not found"));
+        }
+
+        // 4. Verify tournament ownership
+        if (tournament.getOrganizer() == null ||
+                !Objects.equals(
+                        tournament.getOrganizer().getId(),
+                        organizer.getId())) {
+
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("message", "You cannot modify this tournament"));
+        }
+
+        // 5. Identify tournament sport
+        String sport = String.valueOf(tournament.getSport())
+                .toUpperCase();
+
+        // 6. Save sport-specific rules
+        switch (sport) {
+
+            case "CRICKET":
+
+                if (requestDTO.getCricket() == null) {
+                    return ResponseEntity.badRequest()
+                            .body(Map.of("message", "Cricket rules are required"));
+                }
+
+                CricketTournamentRules cricketRules =
+                        new CricketTournamentRules();
+
+                BeanUtils.copyProperties(
+                        requestDTO.getCricket(),
+                        cricketRules
+                );
+
+                cricketRules.setTournament(tournament);
+
+                cricketRulesService.saveCricketRules(
+                        tournamentId,
+                        cricketRules
+                );
+
+                break;
+
+
+            case "FOOTBALL":
+
+                if (requestDTO.getFootball() == null) {
+                    return ResponseEntity.badRequest()
+                            .body(Map.of("message", "Football rules are required"));
+                }
+
+                FootballTournamentRules footballRules =
+                        new FootballTournamentRules();
+
+                BeanUtils.copyProperties(
+                        requestDTO.getFootball(),
+                        footballRules
+                );
+
+                footballRules.setTournament(tournament);
+
+                footballRulesService.saveFootballRules(
+                        tournamentId,
+                        footballRules
+                );
+
+                break;
+
+
+            case "KABADDI":
+
+                if (requestDTO.getKabaddi() == null) {
+                    return ResponseEntity.badRequest()
+                            .body(Map.of("message", "Kabaddi rules are required"));
+                }
+
+                KabaddiTournamentRules kabaddiRules =
+                        new KabaddiTournamentRules();
+
+                BeanUtils.copyProperties(
+                        requestDTO.getKabaddi(),
+                        kabaddiRules
+                );
+
+                kabaddiRules.setTournament(tournament);
+
+                kabaddiRulesService.saveKabaddiRules(
+                        tournamentId,
+                        kabaddiRules
+                );
+
+                break;
+
+
+            default:
+
+                return ResponseEntity.badRequest()
+                        .body(Map.of("message", "Unsupported tournament sport"));
+        }
+
+
+        
+        // 1. Save common tournament rules only if provided
+        if (requestDTO.getTournament() != null) {
+
+            TournamentRulesRequestDTO commonRules =
+                    requestDTO.getTournament();
+
+            if (commonRules.getTournamentType() != null) {
+                tournament.setTournamentStyle(commonRules.getTournamentType());
+            }
+
+            if (commonRules.getMinPlayers() != null) {
+                tournament.setMinSquadSize(commonRules.getMinPlayers());
+            }
+
+            if (commonRules.getMaxPlayers() != null) {
+                tournament.setMaxSquadSize(commonRules.getMaxPlayers());
+            }
+
+            if (commonRules.getCategory() != null) {
+                tournament.setPlayerCategory(commonRules.getCategory());
+            }
+
+            if (commonRules.getWalkoverRule() != null) {
+                tournament.setWalkoverRule(commonRules.getWalkoverRule());
+            }
+
+            if (commonRules.getAbandonedRule() != null) {
+                tournament.setAbandonedMatchRule(commonRules.getAbandonedRule());
+            }
+        }
+
+        // 2. Check overall tournament readiness
+        boolean setupComplete = isTournamentSetupComplete(tournament);
+
+        // 3. Update setup status
+        tournament.setSetupStatus(
+                setupComplete
+                        ? TournamentRegistrationStatus.COMPLETE
+                        : TournamentRegistrationStatus.INCOMPLETE
+        );
+
+        // 4. Save tournament
+        tournamentRepo.save(tournament);
+
+        // 7. Return response
+        Map<String, Object> response = new HashMap<>();
+
+        response.put("message", "Tournament match rules saved successfully");
+        response.put("tournamentId", tournamentId);
+        response.put("sport", sport);
+
+        return ResponseEntity.ok(response);
+    }
+
     
-    
+    private boolean isTournamentSetupComplete(Tournament tournament) {
+
+        // 1. Validate tournament creation details
+        if (tournament.getTournamentName() == null ||
+                tournament.getTournamentName().isBlank() ||
+                tournament.getSport() == null ||
+                tournament.getVenueLocation() == null ||
+                tournament.getVenueLocation().isBlank() ||
+                tournament.getStartDate() == null ||
+                tournament.getEndDate() == null ||
+                tournament.getRegistrationStartDate() == null ||
+                tournament.getRegistrationDeadline() == null ||
+                tournament.getMaxTeamsAllowed() == null ||
+                tournament.getTournamentStyle() == null ||
+                tournament.getTournamentStyle().isBlank() ||
+                tournament.getMinSquadSize() == null ||
+                tournament.getMaxSquadSize() == null) {
+
+            return false;
+        }
+
+        // 2. Validate dates and squad sizes
+        if (tournament.getEndDate().isBefore(tournament.getStartDate()) ||
+                tournament.getRegistrationDeadline()
+                        .isBefore(tournament.getRegistrationStartDate()) ||
+                tournament.getMinSquadSize() <= 0 ||
+                tournament.getMaxSquadSize() < tournament.getMinSquadSize() ||
+                tournament.getMaxTeamsAllowed() <= 0) {
+
+            return false;
+        }
+
+        // 3. Validate sport-specific rules
+        Long tournamentId = tournament.getId();
+
+        switch (tournament.getSport().trim().toUpperCase()) {
+
+            case "CRICKET":
+                return cricketRulesService.existsByTournamentId(tournamentId);
+
+            case "FOOTBALL":
+                return footballRulesService.existsByTournamentId(tournamentId);
+
+            case "KABADDI":
+                return kabaddiRulesService.existsByTournamentId(tournamentId);
+
+            default:
+                return false;
+        }
+    }
+
 }

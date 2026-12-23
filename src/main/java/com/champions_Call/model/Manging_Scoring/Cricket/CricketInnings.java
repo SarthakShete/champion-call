@@ -70,6 +70,9 @@ public class CricketInnings {
     @Column(name = "non_striker_id")
     private Long nonStrikerId;
 
+    @Column(nullable = false)
+    private boolean bowlerSelectionPending = false;
+
     @Column(name = "current_bowler_id")
     private Long currentBowlerId;
 
@@ -229,5 +232,13 @@ public class CricketInnings {
 
     public void setStatus(InningsStatus status) {
         this.status = status;
+    }
+
+    public boolean isBowlerSelectionPending() {
+        return bowlerSelectionPending;
+    }
+    
+    public void setBowlerSelectionPending(boolean bowlerSelectionPending) {
+        this.bowlerSelectionPending = bowlerSelectionPending;
     }
 }
